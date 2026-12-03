@@ -1,0 +1,66 @@
+From 7b5b9056b3bc91250866d18bafff7ab63dfd367e Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 14:12:57 -0500
+Subject: [PATCH 12/15] spike 0021: no std::execution::par on Apple
+
+---
+ modules/solarbrowsing/tasks/helioviewerdownloadtask.cpp | 2 ++
+ modules/solarbrowsing/util/solarbrowsinghelper.cpp      | 2 ++
+ modules/volume/rendering/renderablevectorfield.cpp      | 4 ++++
+ 3 files changed, 8 insertions(+)
+
+diff --git a/modules/solarbrowsing/tasks/helioviewerdownloadtask.cpp b/modules/solarbrowsing/tasks/helioviewerdownloadtask.cpp
+index b1980f042..bcd32bd5c 100644
+--- a/modules/solarbrowsing/tasks/helioviewerdownloadtask.cpp
++++ b/modules/solarbrowsing/tasks/helioviewerdownloadtask.cpp
+@@ -212,7 +212,9 @@ void HelioviewerDownloadTask::perform(const Task::ProgressCallback& progressCall
+     // readable and nicer output. This should be removed when the progress bar is fixed
+     LDEBUG("\nDownloading image data from Helioviewer");
+     std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+         std::execution::par,
++#endif // __APPLE__
+         epochAsIsoString.begin(),
+         epochAsIsoString.end(),
+         [&](const std::string& formattedDate) {
+diff --git a/modules/solarbrowsing/util/solarbrowsinghelper.cpp b/modules/solarbrowsing/util/solarbrowsinghelper.cpp
+index e5bd18bf6..4eb951b27 100644
+--- a/modules/solarbrowsing/util/solarbrowsinghelper.cpp
++++ b/modules/solarbrowsing/util/solarbrowsinghelper.cpp
+@@ -650,7 +650,9 @@ ImageMetadataMap loadImageMetadata(const std::filesystem::path& rootDir) {
+     };
+ 
+     std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+         std::execution::par,
++#endif // __APPLE__
+         sequencePaths.begin(),
+         sequencePaths.end(),
+         processImageMetadata
+diff --git a/modules/volume/rendering/renderablevectorfield.cpp b/modules/volume/rendering/renderablevectorfield.cpp
+index 697e7ad99..82241d8c0 100644
+--- a/modules/volume/rendering/renderablevectorfield.cpp
++++ b/modules/volume/rendering/renderablevectorfield.cpp
+@@ -719,7 +719,9 @@ void RenderableVectorField::computeVolumeFieldLines() {
+     std::iota(blockIndices.begin(), blockIndices.end(), 0);
+ 
+     std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+         std::execution::par,
++#endif // __APPLE__
+         blockIndices.begin(),
+         blockIndices.end(),
+         computeArrowInstance
+@@ -762,7 +764,9 @@ void RenderableVectorField::computeSparseFieldLines() {
+     };
+ 
+     std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+         std::execution::par,
++#endif // __APPLE__
+         indices.begin(),
+         indices.end(),
+         computeArrowInstance
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,140 @@
+From 01e4f9e2edf77a093c54f96d28a33d85db1a45b8 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 18 Nov 2026 14:02:52 -0500
+Subject: [PATCH 9/9] dev: OSMAC_FRAME_STAMP=1 draws the frame number into the
+ master's corner; OSMAC_FRAME_STAMP_LOG logs submit and delivery per frame
+ (P3b step 4)
+
+---
+ apps/OpenSpace/main.cpp | 101 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 101 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 215c268..5a97363 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -1102,6 +1102,105 @@ void mainPostSyncPreDrawFunc() {
+ 
+ 
+ 
++// OSMAC_FRAME_STAMP=1 (P3b step 4, dev only): draws a frame number into the top-left
++// corner of the master, outside the 180-degree circle, so that receivers, OpenSpace's own
++// window and screen recordings can be matched frame by frame. Layout, in cells of 1/64 of
++// the master's width (32 px at 2048), from one cell in from the top-left corner: 8 columns
++// by 6 rows. Row 0 is white-black alternating (white first), rows 1-3 the 24-bit number
++// with the most significant bit first (white = 1), row 4 the check byte
++// ((byte2 + byte1 + byte0) & 0xff) ^ 0xa5, row 5 black-white alternating. The number is
++// SGCT's readback frame number (ReadbackStats::frames of the frame being drawn) when the
++// window has an output, else a count of frames drawn. Decoder: tools/p3/stamp.h.
++// OSMAC_FRAME_STAMP_LOG names a file for one line per frame, written after the frame's
++// readback copy and fence were issued:
++//   "K,<unix s>,<number drawn>,<number delivered to the outputs this frame, or 0>,
++//    <its age in frames>,<its age in ms>"
++// The unix time is the drawn frame's submit time and, for the delivered one, the time its
++// fence was found signalled (SGCT polls once a frame).
++namespace osmacStamp {
++    struct State {
++        bool on = false;
++        FILE* log = nullptr;
++        uint32_t drawn = 0;
++        uint32_t own = 0;
++        uint64_t prevDelivered = 0;
++    };
++    State& state() {
++        static State S = [] {
++            State st;
++            const char* e = std::getenv("OSMAC_FRAME_STAMP");
++            st.on = e && *e == '1';
++            const char* l = std::getenv("OSMAC_FRAME_STAMP_LOG");
++            if (st.on && l && *l) {
++                st.log = std::fopen(l, "w");
++            }
++            return st;
++        }();
++        return S;
++    }
++
++    void draw(const sgct::RenderData& data) {
++        State& S = state();
++        if (!S.on || &data.window != sgct::Engine::instance().windows().front().get()) {
++            return;
++        }
++        const sgct::Window::ReadbackStats& st = data.window.readbackStats();
++        const uint32_t n = st.frames > 0 ?
++            static_cast<uint32_t>(st.frames + 1) & 0xffffff :
++            (++S.own) & 0xffffff;
++        S.drawn = n;
++        const glm::ivec2 res = data.window.framebufferResolution();
++        const int cell = res.x / 64;
++        const uint8_t b2 = (n >> 16) & 0xff;
++        const uint8_t b1 = (n >> 8) & 0xff;
++        const uint8_t b0 = n & 0xff;
++        const uint8_t rows[6] = {
++            0xaa, b2, b1, b0, static_cast<uint8_t>(((b2 + b1 + b0) & 0xff) ^ 0xa5), 0x55
++        };
++        GLfloat cc[4];
++        glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
++        GLint box[4];
++        glGetIntegerv(GL_SCISSOR_BOX, box);
++        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
++        glEnable(GL_SCISSOR_TEST);
++        for (int r = 0; r < 6; r++) {
++            for (int c = 0; c < 8; c++) {
++                const bool white = (rows[r] >> (7 - c)) & 1;
++                glScissor(cell * (1 + c), res.y - cell * (2 + r), cell, cell);
++                const float v = white ? 1.f : 0.f;
++                glClearColor(v, v, v, 1.f);
++                glClear(GL_COLOR_BUFFER_BIT);
++            }
++        }
++        glClearColor(cc[0], cc[1], cc[2], cc[3]);
++        glScissor(box[0], box[1], box[2], box[3]);
++        if (!scissor) {
++            glDisable(GL_SCISSOR_TEST);
++        }
++    }
++
++    void frame() {
++        State& S = state();
++        if (!S.on || !S.log) {
++            return;
++        }
++        const sgct::Window::ReadbackStats& st =
++            sgct::Engine::instance().windows().front()->readbackStats();
++        const bool dl = st.delivered != S.prevDelivered;
++        S.prevDelivered = st.delivered;
++        const long long dn = dl ? static_cast<long long>(st.frames - st.lastAgeFrames) : 0;
++        std::fprintf(
++            S.log, "K,%.6f,%u,%lld,%lld,%.3f\n", frametiming::unixNow(), S.drawn,
++            dl ? (dn & 0xffffff) : 0LL,
++            dl ? static_cast<long long>(st.lastAgeFrames) : 0LL, dl ? st.lastAgeMs : 0.0
++        );
++        static int k = 0;
++        if (++k % 120 == 0) {
++            std::fflush(S.log);
++        }
++    }
++} // namespace osmacStamp
++
+ void mainRenderFunc(const sgct::RenderData& data) {
+     ZoneScoped;
+ 
+@@ -1176,6 +1275,7 @@ void mainDraw2DFunc(const sgct::RenderData& data) {
+     catch (const RuntimeError& e) {
+         LERRORC(e.component, e.message);
+     }
++    osmacStamp::draw(data);
+ 
+     // SGCT gets angry if we change this in our function
+     glEnable(GL_BLEND);
+@@ -1202,6 +1302,7 @@ void mainPostDrawFunc() {
+     static const bool osmacWindowStarted = (osmacWindow::start(), true);
+     (void)osmacWindowStarted;
+     osmacReadback::frame();
++    osmacStamp::frame();
+     frametiming::frameEnd();
+ 
+     LTRACE("main::mainPostDrawFunc(end)");
+-- 
+2.54.0 (Apple Git-157)
+

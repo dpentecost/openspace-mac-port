@@ -1,0 +1,73 @@
+From ae6683ad166ddaee153f3c1ac7d66a8560c4f2d1 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:54:46 -0500
+Subject: [PATCH 06/15] spike 0014: sysctl for memory/CPU on Apple
+
+---
+ .../generalcapabilitiescomponent.cpp          | 32 ++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/src/systemcapabilities/generalcapabilitiescomponent.cpp b/src/systemcapabilities/generalcapabilitiescomponent.cpp
+index c2efcec8c..09d8dfec2 100644
+--- a/src/systemcapabilities/generalcapabilitiescomponent.cpp
++++ b/src/systemcapabilities/generalcapabilitiescomponent.cpp
+@@ -42,7 +42,11 @@ typedef void (WINAPI* PGNSI)(LPSYSTEM_INFO);
+ typedef BOOL (WINAPI *PGPI)(DWORD, DWORD, DWORD, DWORD, DWORD);
+ #else // ^^^^ WIN32 // !WIN32 vvvv
+ #include <sys/types.h>
++#ifdef __APPLE__
++#include <sys/sysctl.h>
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+ #include <sys/sysinfo.h>
++#endif // __APPLE__
+ #include <sys/utsname.h>
+ #include <cstring>
+ #endif // WIN32
+@@ -355,9 +359,18 @@ void GeneralCapabilitiesComponent::detectMemory() {
+         LWARNINGC("GeneralCapabilitiesComponent", e.what());
+     }
+ #else // ^^^^ WIN32 // !WIN32 vvvv
++#ifdef __APPLE__
++    // OpenSpace Mac spike: sysctl instead of Linux sysinfo
++    uint64_t memsize = 0;
++    size_t len = sizeof(memsize);
++    if (sysctlbyname("hw.memsize", &memsize, &len, nullptr, 0) == 0) {
++        _installedMainMemory = static_cast<unsigned int>((memsize / 1024) / 1024);
++    }
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     struct sysinfo memInfo;
+     sysinfo(&memInfo);
+     _installedMainMemory = static_cast<unsigned int>((memInfo.totalram / 1024) / 1024);
++#endif // __APPLE__
+ #endif // WIN32
+ }
+ 
+@@ -470,7 +483,24 @@ void GeneralCapabilitiesComponent::detectCPU() {
+     GetNativeSystemInfo(&systemInfo);
+     _cores = systemInfo.dwNumberOfProcessors;
+ #endif // _M_ARM64
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    // OpenSpace Mac spike: sysctl instead of /proc and /sys
++    char brand[256] = {};
++    size_t len = sizeof(brand);
++    if (sysctlbyname("machdep.cpu.brand_string", brand, &len, nullptr, 0) == 0) {
++        _cpu = brand;
++    }
++    int ncpu = 0;
++    len = sizeof(ncpu);
++    if (sysctlbyname("hw.ncpu", &ncpu, &len, nullptr, 0) == 0) {
++        _cores = static_cast<unsigned int>(ncpu);
++    }
++    int64_t lineSize = 0;
++    len = sizeof(lineSize);
++    if (sysctlbyname("hw.cachelinesize", &lineSize, &len, nullptr, 0) == 0) {
++        _cacheLineSize = static_cast<unsigned int>(lineSize);
++    }
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+     FILE* file = nullptr;
+     const unsigned int maxSize = 2048;
+     char line[maxSize];
+-- 
+2.54.0 (Apple Git-157)
+

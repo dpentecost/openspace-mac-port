@@ -1,0 +1,795 @@
+From e73f8b945d694a4cf2f5d33862448f48c4a00360 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 17:38:33 -0500
+Subject: [PATCH 31/33] Globe browsing: strict tile wait while frames are saved
+
+OSMAC_STRICT_TILE_WAIT=1, frame output only: each frame's pose is set first without
+saving; the frame is saved once, for 3 renders in a row at that pose, the anchor globe has
+no leaf wanting to split, no visible leaf short of its own level in any enabled layer (a
+layer past its maximum level, OutOfRange, or whose read of that tile ended without data,
+has no data there by design), and no tile queued or being read. OSMAC_STRICT_TILE_WAIT_MAX
+(default 30 s) bounds the wait per frame; a timeout saves the frame and logs the layers
+and levels short. The render log (OSMAC_RENDER_LOG) gains the strict figures per tick.
+
+Off by default; the port's render script sets it (packaging/SWITCHES.md). With the switch
+off the strict check is not computed: a counter reset, an increment per leaf split, and a
+test per finished read.
+
+Folded from the port's dev patch os/0014 (P4c).
+
+Upstream would:
+- know that stock readiness (_allChunksAvailable, set at the top of renderChunks()) sees
+  only the last cube face drawn, so in a 5-face fisheye the anchor can be mostly in other
+  faces; this patch adds up over all faces (P4c review, note 1);
+- tell a network error (worth a retry) from an all-missing read (not), instead of counting
+  every read error as "no data" (P4c review, note 2);
+- put the shared registry in a core .cpp, not an inline function's static in a header,
+  which is one object only because the modules link into one binary (P4c review, note 4);
+- take the switch as a property of frame output, not an environment variable.
+---
+ include/openspace/util/osmacstrictwait.h      |  44 ++++++
+ .../src/asynctiledataprovider.cpp             |  23 +++
+ .../globebrowsing/src/asynctiledataprovider.h |   6 +
+ modules/globebrowsing/src/renderableglobe.cpp |  83 +++++++++++
+ modules/globebrowsing/src/renderableglobe.h   |  11 ++
+ .../src/tileprovider/defaulttileprovider.cpp  |  13 ++
+ .../src/tileprovider/defaulttileprovider.h    |   2 +
+ .../imagesequencetileprovider.cpp             |  13 ++
+ .../tileprovider/imagesequencetileprovider.h  |   2 +
+ .../src/tileprovider/temporaltileprovider.cpp |  21 +++
+ .../src/tileprovider/temporaltileprovider.h   |   4 +
+ .../src/tileprovider/tileprovider.h           |   6 +
+ .../src/tileprovider/tileproviderbydate.cpp   |  13 ++
+ .../src/tileprovider/tileproviderbydate.h     |   2 +
+ .../src/tileprovider/tileproviderbyindex.cpp  |  20 +++
+ .../src/tileprovider/tileproviderbyindex.h    |   2 +
+ .../src/tileprovider/tileproviderbylevel.cpp  |  18 +++
+ .../src/tileprovider/tileproviderbylevel.h    |   2 +
+ src/interaction/sessionrecordinghandler.cpp   | 134 +++++++++++++++++-
+ 19 files changed, 413 insertions(+), 6 deletions(-)
+ create mode 100644 include/openspace/util/osmacstrictwait.h
+
+diff --git a/include/openspace/util/osmacstrictwait.h b/include/openspace/util/osmacstrictwait.h
+new file mode 100644
+index 0000000..59a1a07
+--- /dev/null
++++ b/include/openspace/util/osmacstrictwait.h
+@@ -0,0 +1,44 @@
++// osmac (P4c): the strict tile wait for frame output (OSMAC_STRICT_TILE_WAIT=1).
++//
++// A small registry shared by the session recording handler (core) and the globes
++// (globebrowsing). It is only switched on by the handler while frames are saved with the
++// variable set; with it off, the globes do no extra work beyond reading `enabled`.
++//
++//   frame     incremented by the handler once per playback tick, before the render
++//   gen       incremented by the handler each time show time steps (a new pose)
++//   globes    per globe, what its chunk-tree updates found in the render of `frame`
++
++#ifndef __OPENSPACE_CORE___OSMACSTRICTWAIT___H__
++#define __OPENSPACE_CORE___OSMACSTRICTWAIT___H__
++
++#include <cstdint>
++#include <map>
++#include <string>
++
++namespace openspace::osmac {
++
++struct GlobeWaitStatus {
++    uint64_t frame = 0;      // the render (handler tick) these figures are from
++    uint64_t gen = 0;        // the pose generation of that render
++    int wantSplit = 0;       // leaves that wanted to split (split this render)
++    int behind = 0;          // visible leaves with a layer short of the leaf's own level
++    int loading = 0;         // tiles of the globe's layers queued or being read
++    int noDataSkipped = 0;   // visible (leaf, layer) pairs skipped: no data at that level
++    std::string shortList;   // "layer@level:count;..." for the leaves behind
++};
++
++struct StrictWait {
++    bool enabled = false;
++    uint64_t frame = 0;
++    uint64_t gen = 0;
++    std::map<std::string, GlobeWaitStatus> globes;
++};
++
++inline StrictWait& strictWait() {
++    static StrictWait s;
++    return s;
++}
++
++} // namespace openspace::osmac
++
++#endif // __OPENSPACE_CORE___OSMACSTRICTWAIT___H__
+diff --git a/modules/globebrowsing/src/asynctiledataprovider.cpp b/modules/globebrowsing/src/asynctiledataprovider.cpp
+index b0bd431..ad14dbb 100644
+--- a/modules/globebrowsing/src/asynctiledataprovider.cpp
++++ b/modules/globebrowsing/src/asynctiledataprovider.cpp
+@@ -31,6 +31,7 @@
+ #include <openspace/logging/logmanager.h>
+ #include <openspace/misc/profiling.h>
+ #include <openspace/misc/assert.h>
++#include <openspace/util/osmacstrictwait.h>
+ #include <string_view>
+ #include <utility>
+ #include <vector>
+@@ -84,9 +85,15 @@ std::optional<RawTile> AsyncTileDataProvider::popFinishedRawTile() {
+         // No longer enqueued. Remove from set of enqueued tiles
+         _enqueuedTileRequests.erase(key);
+         if (product.error != RawTile::ReadError::None) {
++            if (osmac::strictWait().enabled) {
++                _osmacFailed.insert(key);  // osmac (P4c): no data here
++            }
+             product.imageData = nullptr;
+             return std::nullopt;
+         }
++        if (!_osmacFailed.empty()) {
++            _osmacFailed.erase(key);
++        }
+ 
+         return product;
+     }
+@@ -95,6 +102,22 @@ std::optional<RawTile> AsyncTileDataProvider::popFinishedRawTile() {
+     }
+ }
+ 
++bool AsyncTileDataProvider::osmacNoData(const TileIndex& tileIndex) const {
++    return _osmacFailed.contains(tileIndex.hashKey());
++}
++
++int AsyncTileDataProvider::osmacLoading() const {
++    // queued or being read, not counting tiles already known to have no data (those
++    // are asked for again every frame by the stock code, and fail again)
++    int n = 0;
++    for (const TileIndex::TileHashKey k : _enqueuedTileRequests) {
++        if (!_osmacFailed.contains(k)) {
++            n++;
++        }
++    }
++    return n;
++}
++
+ bool AsyncTileDataProvider::satisfiesEnqueueCriteria(const TileIndex& tileIndex) {
+     ZoneScoped;
+ 
+diff --git a/modules/globebrowsing/src/asynctiledataprovider.h b/modules/globebrowsing/src/asynctiledataprovider.h
+index fa96b0f..c333b5e 100644
+--- a/modules/globebrowsing/src/asynctiledataprovider.h
++++ b/modules/globebrowsing/src/asynctiledataprovider.h
+@@ -44,6 +44,11 @@ struct RawTile;
+  */
+ class AsyncTileDataProvider {
+ public:
++    // osmac (P4c): strict tile wait. Reads that ended in a read error (the dataset
++    // has no data there) are remembered while osmac::strictWait().enabled
++    bool osmacNoData(const TileIndex& tileIndex) const;
++    int osmacLoading() const;
++
+     /**
+      * \param name The name for this provider
+      * \param rawTileDataReader The reader that will be used for the asynchronous tile
+@@ -100,6 +105,7 @@ protected:
+     void performReset(ResetRawTileDataReader resetRawTileDataReader);
+ 
+ private:
++    std::set<TileIndex::TileHashKey> _osmacFailed;
+     const std::string _name;
+     /// The reader used for asynchronous reading
+     std::unique_ptr<RawTileDataReader> _rawTileDataReader;
+diff --git a/modules/globebrowsing/src/renderableglobe.cpp b/modules/globebrowsing/src/renderableglobe.cpp
+index 35cd3e7..1deec1f 100644
+--- a/modules/globebrowsing/src/renderableglobe.cpp
++++ b/modules/globebrowsing/src/renderableglobe.cpp
+@@ -54,6 +54,7 @@
+ #include <openspace/util/geodetic.h>
+ #include <openspace/util/memorymanager.h>
+ #include <openspace/util/nogpudouble.h>
++#include <openspace/util/osmacstrictwait.h>
+ #include <openspace/util/spicemanager.h>
+ #include <openspace/util/time.h>
+ #include <openspace/util/updatestructures.h>
+@@ -1305,9 +1306,14 @@ void RenderableGlobe::renderChunks(const RenderData& data, bool renderGeomOnly)
+     const glm::dmat4 mvp = vp * _cachedModelTransform;
+ 
+     _allChunksAvailable = true;
++    _osmacWantSplit = 0;
+     updateChunkTree(_leftRoot, data, mvp);
+     updateChunkTree(_rightRoot, data, mvp);
+     _chunkCornersDirty = false;
++    // osmac (P4c): the strict check, computed only while the handler switches it on
++    if (osmac::strictWait().enabled && !renderGeomOnly) {
++        osmacStrictCheck();
++    }
+     _iterationsOfAvailableData =
+         (_allChunksAvailable ? _iterationsOfAvailableData + 1 : 0);
+     _iterationsOfUnavailableData =
+@@ -2899,6 +2905,7 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
+ 
+         if (cn.status == Chunk::Status::WantSplit) {
+             splitChunkNode(cn, 1);
++            _osmacWantSplit++;  // osmac (P4c), read only by the strict check
+         }
+         else if (cn.status == Chunk::Status::DoNothing && !cn.colorTileOK) {
+             // Checking cn.heightTileOK caused always not available for certain HiRISE
+@@ -2934,6 +2941,82 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
+     }
+ }
+ 
++// osmac (P4c): the strict tile wait. Called after each chunk-tree update (one per
++// cube face) while osmac::strictWait().enabled; figures add up over the faces of one
++// render. A visible leaf is behind when an enabled layer, of any group, has no tile in
++// memory at the leaf's own level, unless that layer has no data there by design:
++//   - the level is past the layer's maximum level (the provider has no such level),
++//   - the tile's status is OutOfRange, or
++//   - a read of that tile ended without data (osmacNoData: the dataset has none there,
++//     e.g. the New York layer outside New York, or all-missing height data).
++// Tiles queued or being read are counted over all enabled layers (osmacLoading).
++void RenderableGlobe::osmacStrictCheck() {
++    osmac::StrictWait& sw = osmac::strictWait();
++    const std::string& id = owner() ? owner()->identifier() : identifier();
++    osmac::GlobeWaitStatus& st = sw.globes[id];
++    if (_osmacFrame != sw.frame || st.frame != sw.frame) {
++        st = osmac::GlobeWaitStatus();
++        st.frame = sw.frame;
++        st.gen = sw.gen;
++        _osmacFrame = sw.frame;
++        _osmacBehindPairs.clear();
++        _osmacBehindChunks.clear();
++        _osmacShort.clear();
++    }
++    st.wantSplit += _osmacWantSplit;
++
++    int loading = 0;
++    std::vector<const Chunk*> stack = { &_leftRoot, &_rightRoot };
++    for (const layers::Group& gi : layers::Groups) {
++        for (Layer* layer : _layerManager.layerGroup(gi.id).activeLayers()) {
++            if (layer->tileProvider()) {
++                loading += layer->tileProvider()->osmacLoading();
++            }
++        }
++    }
++    st.loading = std::max(st.loading, loading);
++
++    while (!stack.empty()) {
++        const Chunk* n = stack.back();
++        stack.pop_back();
++        if (!isLeaf(*n)) {
++            for (const Chunk* c : n->children) {
++                stack.push_back(c);
++            }
++            continue;
++        }
++        if (!n->isVisible) {
++            continue;
++        }
++        const TileIndex& ti = n->tileIndex;
++        for (const layers::Group& gi : layers::Groups) {
++            for (Layer* layer : _layerManager.layerGroup(gi.id).activeLayers()) {
++                TileProvider* tp = layer->tileProvider();
++                if (!tp || ti.level > tp->maxLevel()) {
++                    continue;
++                }
++                const Tile::Status s = tp->tileStatus(ti);
++                if (s == Tile::Status::OK) {
++                    continue;
++                }
++                if (s == Tile::Status::OutOfRange || tp->osmacNoData(ti)) {
++                    st.noDataSkipped++;
++                    continue;
++                }
++                if (_osmacBehindPairs.insert({ ti.hashKey(), layer }).second) {
++                    _osmacShort[std::format("{}@{}", layer->identifier(), ti.level)]++;
++                }
++                _osmacBehindChunks.insert(ti.hashKey());
++            }
++        }
++    }
++    st.behind = static_cast<int>(_osmacBehindChunks.size());
++    st.shortList.clear();
++    for (const auto& [k, v] : _osmacShort) {
++        st.shortList += std::format("{}{}:{}", st.shortList.empty() ? "" : ";", k, v);
++    }
++}
++
+ void RenderableGlobe::updateChunk(Chunk& chunk, const RenderData& data,
+                                   const glm::dmat4& mvp) const
+ {
+diff --git a/modules/globebrowsing/src/renderableglobe.h b/modules/globebrowsing/src/renderableglobe.h
+index 54c73f6..18dac91 100644
+--- a/modules/globebrowsing/src/renderableglobe.h
++++ b/modules/globebrowsing/src/renderableglobe.h
+@@ -51,6 +51,10 @@
+ #include <cstdint>
+ #include <memory>
+ 
++#include <map>
++#include <set>
++#include <string>
++
+ namespace openspace {
+ 
+ class Layer;
+@@ -300,6 +304,13 @@ private:
+     bool _chunkCornersDirty = true;
+     bool _nLayersIsDirty = true;
+     bool _allChunksAvailable = true;
++    // osmac (P4c): strict tile wait (OSMAC_STRICT_TILE_WAIT=1, frame output only)
++    void osmacStrictCheck();
++    int _osmacWantSplit = 0;
++    uint64_t _osmacFrame = ~uint64_t(0);
++    std::set<std::pair<uint64_t, const Layer*>> _osmacBehindPairs;
++    std::set<uint64_t> _osmacBehindChunks;
++    std::map<std::string, int> _osmacShort;
+     bool _layerManagerDirty = true;
+     bool _resetTileProviders = false;
+     size_t _iterationsOfAvailableData = 0;
+diff --git a/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp b/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
+index d8d6486..a18bbe0 100644
+--- a/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
++++ b/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
+@@ -309,3 +309,16 @@ float DefaultTileProvider::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool DefaultTileProvider::osmacNoData(const TileIndex& index) {
++    return _asyncTextureDataProvider && _asyncTextureDataProvider->osmacNoData(index);
++}
++
++int DefaultTileProvider::osmacLoading() {
++    return _asyncTextureDataProvider ? _asyncTextureDataProvider->osmacLoading() : 0;
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/defaulttileprovider.h b/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
+index 4db194b..a43cd36 100644
+--- a/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
++++ b/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
+@@ -48,6 +48,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+diff --git a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
+index 0e37c90..b33b10a 100644
+--- a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
++++ b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
+@@ -193,3 +193,16 @@ float ImageSequenceTileProvider::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool ImageSequenceTileProvider::osmacNoData(const TileIndex& index) {
++    return _currentTileProvider && _currentTileProvider->osmacNoData(index);
++}
++
++int ImageSequenceTileProvider::osmacLoading() {
++    return _currentTileProvider ? _currentTileProvider->osmacLoading() : 0;
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
+index 800df75..546eb33 100644
+--- a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
++++ b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
+@@ -46,6 +46,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+diff --git a/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp b/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
+index 86d16f6..a7b5103 100644
+--- a/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
++++ b/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
+@@ -871,3 +871,24 @@ float TemporalTileProvider::InterpolateTileProvider::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool TemporalTileProvider::osmacNoData(const TileIndex& index) {
++    return _currentTileProvider && _currentTileProvider->osmacNoData(index);
++}
++
++int TemporalTileProvider::osmacLoading() {
++    return _currentTileProvider ? _currentTileProvider->osmacLoading() : 0;
++}
++
++bool TemporalTileProvider::InterpolateTileProvider::osmacNoData(const TileIndex& index) {
++    return (t1 && t1->osmacNoData(index)) || (t2 && t2->osmacNoData(index));
++}
++
++int TemporalTileProvider::InterpolateTileProvider::osmacLoading() {
++    return (t1 ? t1->osmacLoading() : 0) + (t2 ? t2->osmacLoading() : 0);
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/temporaltileprovider.h b/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
+index 954d158..25784fb 100644
+--- a/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
++++ b/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
+@@ -66,6 +66,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+@@ -87,6 +89,8 @@ private:
+         int minLevel() override final;
+         int maxLevel() override final;
+         float noDataValueAsFloat() override final;
++        bool osmacNoData(const TileIndex& index) override final;
++        int osmacLoading() override final;
+ 
+         TileProvider* before = nullptr;
+         TileProvider* t1 = nullptr;
+diff --git a/modules/globebrowsing/src/tileprovider/tileprovider.h b/modules/globebrowsing/src/tileprovider/tileprovider.h
+index 95bc158..7e4f54e 100644
+--- a/modules/globebrowsing/src/tileprovider/tileprovider.h
++++ b/modules/globebrowsing/src/tileprovider/tileprovider.h
+@@ -117,6 +117,12 @@ struct TileProvider : public PropertyOwner {
+ 
+     virtual ChunkTile chunkTile(TileIndex tileIndex, int parents = 0,
+         int maxParents = 1337);
++
++    // osmac (P4c): strict tile wait for frame output. True when a read of this
++    // tile ended without data (the dataset has none there); the number of tiles queued
++    // or being read. Providers without reads of their own keep these defaults.
++    virtual bool osmacNoData(const TileIndex&) { return false; }
++    virtual int osmacLoading() { return 0; }
+     ChunkTilePile chunkTilePile(TileIndex tileIndex, int pileSize);
+ 
+     std::string name;
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
+index 9c90e44..8a6ac20 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
+@@ -185,3 +185,16 @@ float TileProviderByDate::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool TileProviderByDate::osmacNoData(const TileIndex& index) {
++    return _currentTileProvider && _currentTileProvider->osmacNoData(index);
++}
++
++int TileProviderByDate::osmacLoading() {
++    return _currentTileProvider ? _currentTileProvider->osmacLoading() : 0;
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbydate.h b/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
+index 2719e84..ad6824c 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
+@@ -41,6 +41,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
+index edbbb16..488017a 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
+@@ -177,3 +177,23 @@ float TileProviderByIndex::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool TileProviderByIndex::osmacNoData(const TileIndex& index) {
++    const auto it = _providers.find(index.hashKey());
++    return it != _providers.end() ?
++        it->second->osmacNoData(index) :
++        _defaultTileProvider->osmacNoData(index);
++}
++
++int TileProviderByIndex::osmacLoading() {
++    int n = _defaultTileProvider->osmacLoading();
++    for (const auto& [key, provider] : _providers) {
++        n += provider->osmacLoading();
++    }
++    return n;
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
+index 78e0426..015d8ae 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
+@@ -44,6 +44,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
+index 1ee073d..3588baa 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
+@@ -225,3 +225,21 @@ float TileProviderByLevel::noDataValueAsFloat() {
+ }
+ 
+ } // namespace openspace
++
++namespace openspace {
++
++// osmac (P4c): strict tile wait
++bool TileProviderByLevel::osmacNoData(const TileIndex& index) {
++    TileProvider* provider = levelProvider(index.level);
++    return provider && provider->osmacNoData(index);
++}
++
++int TileProviderByLevel::osmacLoading() {
++    int n = 0;
++    for (const std::unique_ptr<TileProvider>& provider : _levelTileProviders) {
++        n += provider->osmacLoading();
++    }
++    return n;
++}
++
++} // namespace openspace
+diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
+index 5605a00..40a8a3e 100644
+--- a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
++++ b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
+@@ -41,6 +41,8 @@ public:
+     int minLevel() override final;
+     int maxLevel() override final;
+     float noDataValueAsFloat() override final;
++    bool osmacNoData(const TileIndex& index) override final;
++    int osmacLoading() override final;
+ 
+     static openspace::Documentation Documentation();
+ 
+diff --git a/src/interaction/sessionrecordinghandler.cpp b/src/interaction/sessionrecordinghandler.cpp
+index 1ed2c61..c578f9c 100644
+--- a/src/interaction/sessionrecordinghandler.cpp
++++ b/src/interaction/sessionrecordinghandler.cpp
+@@ -72,7 +72,16 @@
+ //   OSMAC_PLAYBACK_HOLD=<s>         before the first saved frame, hold the camera at its
+ //                                   pose for s wall seconds (and until the anchor reports
+ //                                   its desired data), show time not advancing
++//   OSMAC_STRICT_TILE_WAIT=1        (P4c) the strict tile wait: each frame's pose is set
++//                                   first, without saving; the frame is saved only once the
++//                                   anchor globe has, for 3 renders in a row at that pose,
++//                                   no leaf wanting to split, no visible leaf short of its
++//                                   own level in any enabled layer (unless the layer has no
++//                                   data there), and no tile queued or being read
++//   OSMAC_STRICT_TILE_WAIT_MAX=<s>  (P4c) per-frame limit of that wait (default 30); on
++//                                   reaching it the frame is saved and a timeout logged
+ // Frame number = round(show time * fps), show time = the playback's elapsed time.
++#include <openspace/util/osmacstrictwait.h>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdio>
+@@ -86,8 +95,19 @@ namespace {
+         bool holding = false;
+         std::chrono::steady_clock::time_point holdUntil;
+         long ticks = 0;
++        // P4c strict wait
++        bool strict = false;
++        double strictMax = 30.0;
++        int strictFrames = 3;
++        bool needAdvance = true;
++        int readyCount = 0;
++        std::chrono::steady_clock::time_point waitStart;
+     } osmacRender;
+ 
++    double osmacSince(std::chrono::steady_clock::time_point t) {
++        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
++    }
++
+     long osmacEnvLong(const char* name, long def) {
+         const char* v = std::getenv(name);
+         return (v && *v) ? std::atol(v) : def;
+@@ -291,11 +311,70 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+         const double sdt = _playback.saveScreenshots.deltaTime;
+         const char* kind = "wait";
+         unsigned int shotNumber = 0;
++
++        // osmac (P4c): the strict test on the render just done (frame sw.frame)
++        osmac::StrictWait& sw = osmac::strictWait();
++        const osmac::GlobeWaitStatus* as = nullptr;
++        bool strictOk = true;
++        bool timedOut = false;
++        double waited = 0.0;
++        std::string others;
++        if (osmacRender.strict) {
++            const auto it = focusNode ? sw.globes.find(focusNode->identifier()) :
++                sw.globes.end();
++            if (it != sw.globes.end() && it->second.frame == sw.frame) {
++                as = &it->second;
++                strictOk = as->gen == sw.gen && as->wantSplit == 0 && as->behind == 0 &&
++                    as->loading == 0;
++            }
++            // (an anchor that is not a globe, or was not drawn, has nothing to wait for)
++            osmacRender.readyCount = (strictOk && anchorReady) ?
++                osmacRender.readyCount + 1 : 0;
++            // other globes drawn in that render and not ready: logged, not waited for
++            for (const auto& [id, g] : sw.globes) {
++                if (&g == as || g.frame != sw.frame) {
++                    continue;
++                }
++                if (g.wantSplit || g.behind || g.loading) {
++                    others += std::format("{}{}:{}/{}/{}", others.empty() ? "" : " ",
++                        id, g.wantSplit, g.behind, g.loading);
++                }
++            }
++        }
++        const bool strictReady = osmacRender.readyCount >= osmacRender.strictFrames;
++
+         if (osmacRender.holding) {
+             // fixedDeltaTimeDuringFrameOutput() returned 0 while holding
+             kind = "hold";
+-            if (anchorReady && std::chrono::steady_clock::now() >= osmacRender.holdUntil) {
++            const bool ready = osmacRender.strict ?
++                (strictReady || osmacSince(osmacRender.holdUntil) >= osmacRender.strictMax) :
++                anchorReady;
++            if (ready && std::chrono::steady_clock::now() >= osmacRender.holdUntil) {
+                 osmacRender.holding = false;
++                osmacRender.needAdvance = true;
++            }
++        }
++        else if (osmacRender.strict) {
++            if (dt > 0.0) {
++                // the step to the next frame's pose; it is saved once the globe is ready
++                _playback.saveScreenshots.currentRecordedTime +=
++                    std::chrono::microseconds(static_cast<long>(dt * 1000000));
++                _playback.saveScreenshots.currentApplicationTime += dt;
++                sw.gen++;
++                osmacRender.readyCount = 0;
++                osmacRender.needAdvance = false;
++                osmacRender.waitStart = std::chrono::steady_clock::now();
++                kind = "step";
++            }
++            else {
++                waited = osmacSince(osmacRender.waitStart);
++                timedOut = !strictReady && waited >= osmacRender.strictMax;
++                if (strictReady || timedOut) {
++                    global::renderEngine->takeScreenshot();
++                    shotNumber = global::renderEngine->latestScreenshotNumber();
++                    kind = "shot";
++                    osmacRender.needAdvance = true;
++                }
+             }
+         }
+         else if (!_playback.waitForLoading || anchorReady) {
+@@ -328,7 +407,7 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+             ).count();
+             std::fprintf(osmacRender.log,
+                 "%s,%.6f,%ld,%ld,%u,%.9f,%.9f,%.9f,%.6f,%.17g,%.17g,%.17g,"
+-                "%.17g,%.17g,%.17g,%.17g,%s,%d\n",
++                "%.17g,%.17g,%.17g,%.17g,%s,%d,%d,%d,%d,%d,%d,%d,%.3f,%d,%s\n",
+                 kind, wall, osmacRender.ticks,
+                 std::lround(_playback.elapsedTime / sdt), shotNumber,
+                 _playback.elapsedTime, dt,
+@@ -336,11 +415,32 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+                 global::timeManager->time().j2000Seconds(),
+                 p.x, p.y, p.z, q.w, q.x, q.y, q.z,
+                 focusNode ? focusNode->identifier().c_str() : "-",
+-                anchorReady ? 1 : 0
++                anchorReady ? 1 : 0,
++                osmacRender.strict ? 1 : 0,
++                osmacRender.readyCount,
++                as ? as->wantSplit : -1,
++                as ? as->behind : -1,
++                as ? as->loading : -1,
++                as ? as->noDataSkipped : -1,
++                waited,
++                timedOut ? 1 : 0,
++                others.empty() ? "-" : others.c_str()
+             );
++            if (timedOut) {
++                std::fprintf(osmacRender.log,
++                    "# timeout frame=%ld waited_s=%.3f anchor=%s want_split=%d behind=%d "
++                    "loading=%d short=%s\n",
++                    std::lround(_playback.elapsedTime / sdt), waited,
++                    focusNode ? focusNode->identifier().c_str() : "-",
++                    as ? as->wantSplit : -1, as ? as->behind : -1,
++                    as ? as->loading : -1,
++                    (as && !as->shortList.empty()) ? as->shortList.c_str() : "-"
++                );
++            }
+             std::fflush(osmacRender.log);
+         }
+         osmacRender.ticks++;
++        sw.frame++;  // (P4c) the render that follows this tick
+         if (std::string_view(kind) == "shot" && osmacRender.endFrame >= 1 &&
+             std::lround(_playback.elapsedTime / sdt) >= osmacRender.endFrame)
+         {
+@@ -540,7 +640,9 @@ void SessionRecordingHandler::startPlayback(SessionRecording timeline, bool loop
+             if (osmacRender.log) {
+                 std::fprintf(osmacRender.log,
+                     "# kind,wall_s,tick,frame,shot_number,show_time,dt,app_time,"
+-                    "j2000,cam_x,cam_y,cam_z,q_w,q_x,q_y,q_z,anchor,anchor_ready\n");
++                    "j2000,cam_x,cam_y,cam_z,q_w,q_x,q_y,q_z,anchor,anchor_ready,"
++                    "strict,ready_count,want_split,behind,loading,nodata_skipped,"
++                    "waited_s,timeout,others\n");
+                 std::fflush(osmacRender.log);
+             }
+         }
+@@ -558,15 +660,29 @@ void SessionRecordingHandler::startPlayback(SessionRecording timeline, bool loop
+             _playback.saveScreenshots.currentRecordedTime +=
+                 std::chrono::microseconds(static_cast<long>(t0 * 1000000));
+         }
++        if (const char* v = std::getenv("OSMAC_STRICT_TILE_WAIT");
++            v && std::string_view(v) == "1" && _playback.waitForLoading)
++        {
++            osmacRender.strict = true;
++            if (const char* m = std::getenv("OSMAC_STRICT_TILE_WAIT_MAX"); m && *m) {
++                osmacRender.strictMax = std::atof(m);
++            }
++            osmacRender.waitStart = std::chrono::steady_clock::now();
++        }
++        osmac::StrictWait& sw = osmac::strictWait();
++        sw = osmac::StrictWait();
++        sw.enabled = osmacRender.strict;
+         if (osmacRender.hold > 0.0) {
+             osmacRender.holding = true;
+             osmacRender.holdUntil = std::chrono::steady_clock::now() +
+                 std::chrono::microseconds(static_cast<long>(osmacRender.hold * 1e6));
+         }
+         LINFO(std::format(
+-            "osmac render: fps {}, start frame {}, end frame {}, hold {} s, log {}",
++            "osmac render: fps {}, start frame {}, end frame {}, hold {} s, log {}, "
++            "strict tile wait {} (max {} s)",
+             1.0 / sdt, osmacRender.startFrame, osmacRender.endFrame, osmacRender.hold,
+-            osmacRender.log ? "on" : "off"
++            osmacRender.log ? "on" : "off", osmacRender.strict ? "on" : "off",
++            osmacRender.strictMax
+         ));
+     }
+ 
+@@ -656,6 +772,8 @@ void SessionRecordingHandler::stopPlayback() {
+         std::fclose(osmacRender.log);
+         osmacRender.log = nullptr;
+     }
++    osmacRender.strict = false;  // osmac (P4c)
++    osmac::strictWait().enabled = false;
+     _state = SessionState::Idle;
+     cleanUpTimelinesAndKeyframes();
+     global::eventEngine->publishEvent<EventSessionRecordingPlayback>(
+@@ -800,6 +918,10 @@ double SessionRecordingHandler::fixedDeltaTimeDuringFrameOutput() const {
+     if (osmacRender.holding) {
+         return 0.0;  // osmac (P4): hold at the first frame's pose
+     }
++    if (osmacRender.strict) {
++        // osmac (P4c): step only once the previous frame has been saved
++        return osmacRender.needAdvance ? _playback.saveScreenshots.deltaTime : 0.0;
++    }
+     if (!focusRenderable || focusRenderable->renderedWithDesiredData()) {
+         return _playback.saveScreenshots.deltaTime;
+     }
+-- 
+2.54.0 (Apple Git-157)
+

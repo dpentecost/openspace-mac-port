@@ -1,0 +1,29 @@
+From d07fd1a0f90bbd958c455702e7e81d8a1aa33e3e Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 17:06:31 -0500
+Subject: [PATCH 2/2] spike 0025: EGL_PRESENT_OPAQUE_EXT on Cocoa
+
+---
+ src/egl_context.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/egl_context.c b/src/egl_context.c
+index f470abbc..37e7a295 100644
+--- a/src/egl_context.c
++++ b/src/egl_context.c
+@@ -729,7 +729,11 @@ GLFWbool _glfwCreateContextEGL(_GLFWwindow* window,
+     if (!fbconfig->doublebuffer)
+         SET_ATTRIB(EGL_RENDER_BUFFER, EGL_SINGLE_BUFFER);
+ 
+-    if (_glfw.platform.platformID == GLFW_PLATFORM_WAYLAND)
++    // OpenSpace Mac spike: also on Cocoa. Mesa's Metal WSI keeps the CAMetalLayer
++    // non-opaque (a Metal 4 workaround) and only forces alpha to 1 when the swapchain
++    // uses opaque composition, which Zink requests when the surface is present-opaque.
++    if (_glfw.platform.platformID == GLFW_PLATFORM_WAYLAND ||
++        _glfw.platform.platformID == GLFW_PLATFORM_COCOA)
+     {
+         if (_glfw.egl.EXT_present_opaque)
+             SET_ATTRIB(EGL_PRESENT_OPAQUE_EXT, !fbconfig->transparent);
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,39 @@
+From 12cca26479f3b74589e93ea81c6ca35f48bc5021 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 17:06:31 -0500
+Subject: [PATCH 1/2] spike 0002: EGL on CAMetalLayer
+
+---
+ src/cocoa_window.m | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/cocoa_window.m b/src/cocoa_window.m
+index 8a09026b..70125cd2 100644
+--- a/src/cocoa_window.m
++++ b/src/cocoa_window.m
+@@ -968,8 +968,21 @@ GLFWbool _glfwCreateWindowCocoa(_GLFWwindow* window,
+         {
+             // EGL implementation on macOS use CALayer* EGLNativeWindowType so we
+             // need to get the layer for EGL window surface creation.
++            // OpenSpace Mac spike P1: Mesa (Zink on KosmicKrisp) needs a
++            // CAMetalLayer as the native window, as for Vulkan surfaces.
++            window->ns.layer = [CAMetalLayer layer];
++            if (!window->ns.layer)
++            {
++                _glfwInputError(GLFW_PLATFORM_ERROR,
++                                "Cocoa: Failed to create layer for EGL window");
++                return GLFW_FALSE;
++            }
++
++            if (window->ns.scaleFramebuffer)
++                [window->ns.layer setContentsScale:[window->ns.object backingScaleFactor]];
++
++            [window->ns.view setLayer:window->ns.layer];
+             [window->ns.view setWantsLayer:YES];
+-            window->ns.layer = [window->ns.view layer];
+ 
+             if (!_glfwInitEGL())
+                 return GLFW_FALSE;
+-- 
+2.54.0 (Apple Git-157)
+

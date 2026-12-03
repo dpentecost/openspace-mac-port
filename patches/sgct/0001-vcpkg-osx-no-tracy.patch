@@ -1,0 +1,37 @@
+diff --git a/support/vcpkg/ports/sgct/vcpkg.json b/support/vcpkg/ports/sgct/vcpkg.json
+index b033bb7c..866a534b 100644
+--- a/support/vcpkg/ports/sgct/vcpkg.json
++++ b/support/vcpkg/ports/sgct/vcpkg.json
+@@ -8,7 +8,7 @@
+   ],
+   "homepage": "https://github.com/SGCT/SGCT/",
+   "license": "BSD-3-Clause",
+-  "supports": "!(osx | uwp | android)",
++  "supports": "!(uwp | android)",
+   "dependencies": [
+     "freetype",
+     "glfw3",
+diff --git a/vcpkg.json b/vcpkg.json
+index 9ba5a226..aa97dcd5 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -8,7 +8,7 @@
+   ],
+   "homepage": "https://github.com/SGCT/SGCT/",
+   "license": "BSD-3-Clause",
+-  "supports": "!(osx | uwp | android)",
++  "supports": "!(uwp | android)",
+   "vcpkg-configuration": {
+     "default-registry": {
+       "kind": "builtin",
+@@ -32,10 +32,6 @@
+     "stbimage",
+     "tinyxml2",
+     "zlib",
+-    {
+-      "name": "tracy",
+-      "platform": "!(windows & arm)"
+-    },
+     {
+       "name": "glad",
+       "features": [

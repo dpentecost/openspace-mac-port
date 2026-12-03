@@ -1,0 +1,76 @@
+From 0bcdd510bb6a1b83f550c355ddaaf5fd87edd379 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Mon, 16 Nov 2026 00:27:18 -0500
+Subject: [PATCH] dev: MESA_WSI_METAL_PRESENT_LOG=<file> logs when each present
+ was shown
+
+One line per present when its presented handler runs: unix time, Metal's presentedTime (0 unshown, -1 released), paced. For frame pacing counts (OpenSpace macOS port, P2b task 4). Developer set only.
+---
+ src/vulkan/wsi/wsi_common_metal.c | 38 +++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index 8d13e0f..1b57a11 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -20,6 +20,9 @@
+ #include "vulkan/vulkan_core.h"
+ 
+ #include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
+ 
+ struct wsi_metal {
+    struct wsi_interface base;
+@@ -1100,12 +1103,47 @@ wsi_metal_present_info_complete(struct wsi_metal_present_info *present_info,
+    mtx_unlock(&present_info->mutex);
+ }
+ 
++/* Developer log (OpenSpace macOS port, P2b): MESA_WSI_METAL_PRESENT_LOG=<file>
++ * appends one line per present when its handler runs:
++ *   P,<unix time of the handler, s>,<presentedTime, s>,<paced 0/1>
++ * presentedTime is when Metal showed the drawable (host time), 0 if it was
++ * never shown, -1 if Metal released it without a word. Intervals between
++ * shown presents are what the screen showed. */
++static FILE *wsi_metal_present_log_file;
++static mtx_t wsi_metal_present_log_mutex;
++static once_flag wsi_metal_present_log_once = ONCE_FLAG_INIT;
++
++static void
++wsi_metal_present_log_open(void)
++{
++   mtx_init(&wsi_metal_present_log_mutex, mtx_plain);
++   const char *path = getenv("MESA_WSI_METAL_PRESENT_LOG");
++   if (path && *path)
++      wsi_metal_present_log_file = fopen(path, "a");
++}
++
++static void
++wsi_metal_present_log(bool paced, double presented_time)
++{
++   call_once(&wsi_metal_present_log_once, wsi_metal_present_log_open);
++   if (!wsi_metal_present_log_file)
++      return;
++   struct timespec ts;
++   timespec_get(&ts, TIME_UTC);
++   mtx_lock(&wsi_metal_present_log_mutex);
++   fprintf(wsi_metal_present_log_file, "P,%.6f,%.6f,%d\n",
++           (double)ts.tv_sec + ts.tv_nsec * 1e-9, presented_time, paced ? 1 : 0);
++   fflush(wsi_metal_present_log_file);
++   mtx_unlock(&wsi_metal_present_log_mutex);
++}
++
+ /* The presented handler of a present, which holds a reference to the
+  * present info. */
+ static void
+ wsi_metal_present_complete(void *present_info_ptr, uint64_t present_id,
+                            bool paced, double presented_time)
+ {
++   wsi_metal_present_log(paced, presented_time);
+    struct wsi_metal_present_info *present_info = present_info_ptr;
+ 
+    wsi_metal_present_info_complete(present_info, present_id, paced,
+-- 
+2.54.0 (Apple Git-157)
+

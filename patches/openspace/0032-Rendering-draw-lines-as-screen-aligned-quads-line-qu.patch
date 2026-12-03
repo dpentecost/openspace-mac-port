@@ -1,0 +1,3094 @@
+From 762af75905f3feb27b6fd679c9282ce731a5e912 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 17:38:33 -0500
+Subject: [PATCH 32/33] Rendering: draw lines as screen-aligned quads (line
+ quads)
+
+KosmicKrisp under Zink has no wide lines, so every glLineWidth above 1 draws 1 px lines.
+Trails, orbits, grids, constellation lines and bounds, axes, node lines, DU meshes and
+travel speed now draw their lines as quads:
+
+- in a fisheye master, LineWidth px wide in a 2048x2048 master, as an angle (so a 4096
+  master draws them as wide on the dome); in a flat window, LineWidth in window pixels
+  times the backing factor, as stock glLineWidth;
+- butt ends at turns sharper than about 90 degrees; widths capped at 64 px;
+- trails under about two master pixels across keep stock 1 px lines (their cost).
+
+On by default. OSMAC_LINE_QUADS=0 gives stock 1 px lines; OSMAC_LINE_FLAT_ANGLE=1 keeps
+the fisheye angle in flat windows; OSMAC_LINE_FEATHER (default 1 px) and OSMAC_LINE_BLUR (default 1.2) tune the edge.
+A per-second "[lines]" count goes to the log at debug level only. The helper assumes a
+180 degree field of view and a square master the size of the framebuffer
+(packaging/SWITCHES.md).
+
+Folded from the port's dev patches os/0015-0021 (P5, P5b).
+
+Upstream would:
+- not need this where the driver has wide lines; the helper is port-specific, because
+  stock OpenSpace relies on wide-line support (P5 review, note 7);
+- take the field of view and master shape from SGCT's configuration, not assume them;
+- report the cost of `flat` varyings to Mesa (KosmicKrisp under Zink) separately.
+---
+ apps/OpenSpace/main.cpp                       |  14 +
+ include/openspace/rendering/osmaclinequads.h  | 110 ++++++
+ .../rendering/grids/renderableboxgrid.cpp     |  16 +-
+ .../base/rendering/grids/renderableboxgrid.h  |   3 +
+ .../base/rendering/grids/renderablegrid.cpp   |  40 ++-
+ modules/base/rendering/grids/renderablegrid.h |   3 +
+ .../rendering/grids/renderableradialgrid.cpp  |  20 +-
+ .../rendering/grids/renderableradialgrid.h    |   3 +
+ .../grids/renderablesphericalgrid.cpp         |  29 ++
+ .../rendering/grids/renderablesphericalgrid.h |   3 +
+ .../rendering/renderablecartesianaxes.cpp     |  24 +-
+ .../base/rendering/renderablecartesianaxes.h  |   3 +
+ modules/base/rendering/renderablenodeline.cpp |  23 +-
+ modules/base/rendering/renderablenodeline.h   |   3 +
+ modules/base/rendering/renderabletrail.cpp    |  35 +-
+ modules/base/rendering/renderabletrail.h      |   5 +
+ modules/base/shaders/axes_fs.glsl             |  11 +
+ modules/base/shaders/axes_vs.glsl             |  27 +-
+ modules/base/shaders/grid_fs.glsl             |  11 +
+ modules/base/shaders/grid_vs.glsl             |  29 +-
+ modules/base/shaders/grid_vs_float.glsl       |  36 +-
+ modules/base/shaders/line_fs.glsl             |  11 +
+ modules/base/shaders/line_vs.glsl             |  26 +-
+ modules/base/shaders/line_vs_float.glsl       |  24 +-
+ modules/base/shaders/renderabletrail_fs.glsl  |  16 +
+ .../shaders/renderabletrail_fs_float.glsl     |  16 +
+ modules/base/shaders/renderabletrail_vs.glsl  |  37 +-
+ .../shaders/renderabletrail_vs_float.glsl     |  56 ++-
+ .../rendering/renderabledumeshes.cpp          |  34 ++
+ .../rendering/renderabledumeshes.h            |   3 +
+ .../digitaluniverse/shaders/dumesh_fs.glsl    |  11 +
+ .../digitaluniverse/shaders/dumesh_vs.glsl    |  26 +-
+ .../shaders/dumesh_vs_float.glsl              |  33 +-
+ .../renderableconstellationbounds.cpp         |  30 +-
+ .../rendering/renderableconstellationbounds.h |   3 +
+ .../renderableconstellationlines.cpp          |  54 ++-
+ .../rendering/renderableconstellationlines.h  |   7 +
+ .../rendering/renderableorbitalkepler.cpp     |  40 ++-
+ .../space/rendering/renderableorbitalkepler.h |   3 +
+ .../space/rendering/renderabletravelspeed.cpp |  23 +-
+ .../space/rendering/renderabletravelspeed.h   |   3 +
+ .../space/shaders/constellationbounds_fs.glsl |  11 +
+ .../space/shaders/constellationbounds_vs.glsl |  31 +-
+ .../space/shaders/constellationlines_fs.glsl  |  11 +
+ .../space/shaders/constellationlines_vs.glsl  |  26 +-
+ .../shaders/constellationlines_vs_float.glsl  |  36 +-
+ modules/space/shaders/keplertrails_fs.glsl    |  11 +
+ modules/space/shaders/keplertrails_vs.glsl    |  10 +
+ .../space/shaders/keplertrails_vs_float.glsl  |  63 +++-
+ modules/space/shaders/travelspeed_fs.glsl     |  11 +
+ modules/space/shaders/travelspeed_vs.glsl     |  30 +-
+ .../space/shaders/travelspeed_vs_float.glsl   |  30 +-
+ shaders/osmaclinequads.glsl                   | 331 ++++++++++++++++++
+ src/CMakeLists.txt                            |   3 +
+ src/rendering/osmaclinequads.cpp              | 329 +++++++++++++++++
+ src/rendering/renderengine.cpp                |   6 +
+ 56 files changed, 1779 insertions(+), 64 deletions(-)
+ create mode 100644 include/openspace/rendering/osmaclinequads.h
+ create mode 100644 shaders/osmaclinequads.glsl
+ create mode 100644 src/rendering/osmaclinequads.cpp
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 86479cb..aed00f4 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -56,6 +56,8 @@
+ #include <sgct/engine.h>
+ #include <sgct/log.h>
+ #include <sgct/projection/fisheye.h>
++#include <openspace/rendering/osmaclinequads.h>
++#include <glm/gtc/constants.hpp>
+ #include <sgct/projection/nonlinearprojection.h>
+ #include <sgct/user.h>
+ #include <sgct/window.h>
+@@ -388,6 +390,18 @@ void mainInitFunc(GLFWwindow*) {
+     currentWindow = Engine::instance().windows().front().get();
+     currentViewport = currentWindow->viewports().front().get();
+ 
++    // osmac (P5): one master pixel's angle, for the line quads' feather. SGCT does
++    // not expose the fisheye's field of view; the port's fisheye configs are all 180
++    const Viewport* osmacVp = dynamic_cast<const Viewport*>(currentViewport);
++    if (osmacVp &&
++        dynamic_cast<const FisheyeProjection*>(osmacVp->nonLinearProjection()))
++    {
++        osmac::lines::setMasterRadiansPerPixel(
++            glm::pi<float>() /
++            static_cast<float>(currentWindow->framebufferResolution().x)
++        );
++    }
++
+     LDEBUG("Initializing OpenGL in OpenSpace Engine started");
+     global::openSpaceEngine->initializeGL();
+     LDEBUG("Initializing OpenGL in OpenSpace Engine finished");
+diff --git a/include/openspace/rendering/osmaclinequads.h b/include/openspace/rendering/osmaclinequads.h
+new file mode 100644
+index 0000000..390c3f2
+--- /dev/null
++++ b/include/openspace/rendering/osmaclinequads.h
+@@ -0,0 +1,110 @@
++// osmac (P5): lines drawn as quads of a set angular width (OSMAC_LINE_QUADS).
++//
++// This stack's Vulkan driver (KosmicKrisp, under Zink) draws only 1 px lines
++// (lineWidthRange {1, 1}), so every glLineWidth does nothing. With OSMAC_LINE_QUADS on
++// (the default; OSMAC_LINE_QUADS=0 gives back stock 1 px lines everywhere), a converted
++// caller draws its lines through this helper instead:
++//
++//   - the caller's vertex buffer (and index buffer, if any) is bound as a shader storage
++//     buffer, and 6 vertices are drawn per segment as two triangles;
++//   - the caller's vertex shader includes shaders/osmaclinequads.glsl, reads its vertex
++//     data from the buffer, and builds the corner (see that file);
++//   - the width is an angle: w px means w * pi / 2048 radians, w pixels in a 2048^2
++//     180-degree fisheye master, so the same on the dome at any master or face size.
++//
++// Every program built by RenderEngine::buildRenderProgram gets the shader dictionary
++// value `osmacLineQuads` (true or false), so a caller's shaders can test
++// `#if #{osmacLineQuads}`.
++
++#ifndef __OPENSPACE_CORE___OSMACLINEQUADS___H__
++#define __OPENSPACE_CORE___OSMACLINEQUADS___H__
++
++#include <openspace/opengl/gl.h>
++#include <glm/glm.hpp>
++
++namespace openspace::opengl { class ProgramObject; }
++
++namespace openspace::osmac::lines {
++
++/// True unless OSMAC_LINE_QUADS=0 (read once)
++bool enabled();
++
++/// The angle of one master pixel, set at start from the first window's fisheye (assumed
++/// 180 degrees) and its resolution; 0 for flat windows. Used for the feather only
++void setMasterRadiansPerPixel(float radians);
++float masterRadiansPerPixel();
++
++/// False for a line renderable too small to need quads: its bounding sphere (`radius`,
++/// seen from `distance`) is under about two master pixels across, so stock 1 px lines
++/// look the same, and its many tiny quads would cost far more (46 trails seen from
++/// outside the solar system: +1.3 ms)
++bool worthQuads(double radius, double distance);
++
++/// The angle of a configured line width of `widthPx` (pixels in a 2048^2 master)
++float widthRadians(float widthPx);
++
++/// Number of quad-drawn segments since the last call (for the frame log); resets it
++long long takeSegmentCount();
++
++enum class Mode { Strip = 0, Lines = 1, Loop = 2 };
++
++/// Where a caller's vertex data lies: the buffer, floats per vertex, and the float
++/// offset of the position within a vertex. `ibo` is 0 for no index buffer
++struct Source {
++    GLuint vbo = 0;
++    GLuint ibo = 0;
++    int strideFloats = 3;
++    int offsetFloats = 0;
++    /// The position is three doubles (from offsetFloats) instead of three floats
++    bool doublePositions = false;
++};
++
++/// The uniform locations of a program that includes osmaclinequads.glsl
++struct Uniforms {
++    GLint quadPhase = -1;
++    GLint halfWidth = -1;
++    GLint feather = -1;
++    GLint stride = -1;
++    GLint offset = -1;
++    GLint mode = -1;
++    GLint useIndices = -1;
++    GLint loopFirst = -1;
++    GLint loopLast = -1;
++    GLint stripFirst = -1;
++    GLint stripLast = -1;
++    GLint doublePositions = -1;
++    GLint projection = -1;
++    /// osmac (P5b): the flat window's focal length in pixels, 0 in a fisheye
++    GLint flatFocal = -1;
++    /// The program, for the per-second log of segments by program
++    const opengl::ProgramObject* program = nullptr;
++};
++void updateUniformLocations(const opengl::ProgramObject& program, Uniforms& u);
++
++/// Sets the width and feather uniforms of the (active) program for a line `widthPx` wide.
++/// `projection` is the camera's projection matrix of the current view (the face's, in a
++/// fisheye); it gives one pixel's angle at the view's centre
++void setWidth(const Uniforms& u, float widthPx, const glm::mat4& projection);
++
++/// Sets the (active) program's quad phase uniform; false for the caller's own draws
++void setQuadPhase(const Uniforms& u, bool on);
++
++/// Draw the segments of the line(s) the stock call
++///   glDrawArrays(GL_LINE_STRIP / GL_LINES / GL_LINE_LOOP, first, count), or
++///   glDrawElements(the same, count, GL_UNSIGNED_INT, first * 4) with src.ibo
++/// would draw, as quads. The program must be active, with the width set. Binds its own
++/// empty vertex array; the caller rebinds its own afterwards if it needs it
++void draw(const Uniforms& u, const Source& src, Mode mode, GLint first, GLsizei count);
++
++/// As draw, with the stock primitive (GL_LINES, GL_LINE_STRIP or GL_LINE_LOOP); returns
++/// false, drawing nothing, for any other primitive
++bool drawPrimitive(const Uniforms& u, const Source& src, GLenum primitive, GLint first,
++    GLsizei count);
++
++/// As glMultiDrawArrays(GL_LINE_STRIP, firsts, counts, n)
++void multiDrawStrips(const Uniforms& u, const Source& src, const GLint* firsts,
++    const GLsizei* counts, GLsizei n);
++
++} // namespace openspace::osmac::lines
++
++#endif // __OPENSPACE_CORE___OSMACLINEQUADS___H__
+diff --git a/modules/base/rendering/grids/renderableboxgrid.cpp b/modules/base/rendering/grids/renderableboxgrid.cpp
+index 7e25235..4a8d5cd 100644
+--- a/modules/base/rendering/grids/renderableboxgrid.cpp
++++ b/modules/base/rendering/grids/renderableboxgrid.cpp
+@@ -157,6 +157,9 @@ void RenderableBoxGrid::initializeGL() {
+             }
+         );
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_gridProgram, _osmacLine);
++    }
+ 
+     glCreateBuffers(1, &_vbo);
+     glNamedBufferStorage(_vbo, 16 * sizeof(Vertex), nullptr, GL_DYNAMIC_STORAGE_BIT);
+@@ -209,8 +212,17 @@ void RenderableBoxGrid::render(const RenderData& data, RendererTasks&) {
+     glEnable(GL_LINE_SMOOTH);
+     glDepthMask(false);
+ 
+-    glBindVertexArray(_vao);
+-    glDrawArrays(_mode, 0, 16);
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++    }
++    // osmac (P5): as quads, LineWidth px wide in a 2048^2 master
++    if (!osmacQuads ||
++        !osmac::lines::drawPrimitive(_osmacLine, { .vbo = _vbo }, _mode, 0, 16))
++    {
++        glBindVertexArray(_vao);
++        glDrawArrays(_mode, 0, 16);
++    }
+     glBindVertexArray(0);
+ 
+     _gridProgram->deactivate();
+diff --git a/modules/base/rendering/grids/renderableboxgrid.h b/modules/base/rendering/grids/renderableboxgrid.h
+index 85a6cec..f85f62e 100644
+--- a/modules/base/rendering/grids/renderableboxgrid.h
++++ b/modules/base/rendering/grids/renderableboxgrid.h
+@@ -28,6 +28,7 @@
+ #include <openspace/rendering/renderable.h>
+ 
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+ #include <openspace/properties/vector/vec3property.h>
+ #include <openspace/util/nogpudouble.h>
+@@ -52,6 +53,8 @@ protected:
+     };
+ 
+     opengl::ProgramObject* _gridProgram = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     bool _gpuSupportsDouble = true;
+ 
+     Vec3Property _color;
+diff --git a/modules/base/rendering/grids/renderablegrid.cpp b/modules/base/rendering/grids/renderablegrid.cpp
+index a5f2496..68f5744 100644
+--- a/modules/base/rendering/grids/renderablegrid.cpp
++++ b/modules/base/rendering/grids/renderablegrid.cpp
+@@ -265,6 +265,9 @@ void RenderableGrid::initializeGL() {
+             }
+         );
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_gridProgram, _osmacLine);
++    }
+ 
+     glCreateVertexArrays(1, &_vao);
+     glEnableVertexArrayAttrib(_vao, 0);
+@@ -342,16 +345,45 @@ void RenderableGrid::render(const RenderData& data, RendererTasks&) {
+     glEnable(GL_LINE_SMOOTH);
+     glEnable(GL_DEPTH_TEST);
+ 
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++    }
++    // osmac (P5): as quads, LineWidth px wide in a 2048^2 master; the vertices
++    // are doubles
++    const osmac::lines::Source src = {
++        .vbo = _vbo, .strideFloats = 6, .doublePositions = true
++    };
++    const osmac::lines::Source highlightSrc = {
++        .vbo = _highlightVbo, .strideFloats = 6, .doublePositions = true
++    };
++
+     // Render minor grid
+-    glBindVertexArray(_vao);
+-    glDrawArrays(_mode, 0, static_cast<GLsizei>(_varray.size()));
++    if (!osmacQuads || !osmac::lines::drawPrimitive(
++            _osmacLine, src, _mode, 0, static_cast<GLsizei>(_varray.size())))
++    {
++        glBindVertexArray(_vao);
++        glDrawArrays(_mode, 0, static_cast<GLsizei>(_varray.size()));
++    }
+ 
+     // Render major grid
+     glLineWidth(_highlightLineWidth);
+     _gridProgram->setUniform("gridColor", _highlightColor);
+ 
+-    glBindVertexArray(_highlightVao);
+-    glDrawArrays(_mode, 0, static_cast<GLsizei>(_highlightArray.size()));
++    if (osmacQuads) {
++        osmac::lines::setWidth(
++            _osmacLine,
++            _highlightLineWidth,
++            data.camera.projectionMatrix()
++        );
++    }
++    if (!osmacQuads || _highlightArray.empty() || !osmac::lines::drawPrimitive(
++            _osmacLine, highlightSrc, _mode, 0,
++            static_cast<GLsizei>(_highlightArray.size())))
++    {
++        glBindVertexArray(_highlightVao);
++        glDrawArrays(_mode, 0, static_cast<GLsizei>(_highlightArray.size()));
++    }
+     glBindVertexArray(0);
+     _gridProgram->deactivate();
+ 
+diff --git a/modules/base/rendering/grids/renderablegrid.h b/modules/base/rendering/grids/renderablegrid.h
+index 88f1d83..162b5e3 100644
+--- a/modules/base/rendering/grids/renderablegrid.h
++++ b/modules/base/rendering/grids/renderablegrid.h
+@@ -28,6 +28,7 @@
+ #include <openspace/rendering/renderable.h>
+ 
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+ #include <openspace/properties/vector/ivec2property.h>
+ #include <openspace/properties/vector/vec2property.h>
+@@ -57,6 +58,8 @@ protected:
+     };
+ 
+     opengl::ProgramObject* _gridProgram = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     bool _gpuSupportsDouble = true;
+ 
+     Vec3Property _color;
+diff --git a/modules/base/rendering/grids/renderableradialgrid.cpp b/modules/base/rendering/grids/renderableradialgrid.cpp
+index f3731b6..4d43e74 100644
+--- a/modules/base/rendering/grids/renderableradialgrid.cpp
++++ b/modules/base/rendering/grids/renderableradialgrid.cpp
+@@ -233,6 +233,9 @@ void RenderableRadialGrid::initializeGL() {
+             }
+         );
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_gridProgram, _osmacLine);
++    }
+ }
+ 
+ void RenderableRadialGrid::deinitializeGL() {
+@@ -272,11 +275,24 @@ void RenderableRadialGrid::render(const RenderData& data, RendererTasks&) {
+     glEnable(GL_LINE_SMOOTH);
+     glDepthMask(false);
+ 
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++    }
++    // osmac (P5): as quads, LineWidth px wide in a 2048^2 master
++    auto render = [this, osmacQuads](const GeometryData& g) {
++        if (!osmacQuads ||
++            !osmac::lines::drawPrimitive(_osmacLine, { .vbo = g.vbo }, g.mode, 0, g.size))
++        {
++            g.render();
++        }
++        glBindVertexArray(0);
++    };
+     for (const GeometryData& c : _circles) {
+-        c.render();
++        render(c);
+     }
+ 
+-    _lines.render();
++    render(_lines);
+ 
+     _gridProgram->deactivate();
+ 
+diff --git a/modules/base/rendering/grids/renderableradialgrid.h b/modules/base/rendering/grids/renderableradialgrid.h
+index 0d382df..d29799e 100644
+--- a/modules/base/rendering/grids/renderableradialgrid.h
++++ b/modules/base/rendering/grids/renderableradialgrid.h
+@@ -28,6 +28,7 @@
+ #include <openspace/rendering/renderable.h>
+ 
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+ #include <openspace/properties/scalar/intproperty.h>
+ #include <openspace/properties/vector/ivec2property.h>
+@@ -72,6 +73,8 @@ protected:
+     };
+ 
+     opengl::ProgramObject* _gridProgram = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     bool _gpuSupportsDouble = true;
+ 
+     Vec3Property _color;
+diff --git a/modules/base/rendering/grids/renderablesphericalgrid.cpp b/modules/base/rendering/grids/renderablesphericalgrid.cpp
+index 61bb755..961d59e 100644
+--- a/modules/base/rendering/grids/renderablesphericalgrid.cpp
++++ b/modules/base/rendering/grids/renderablesphericalgrid.cpp
+@@ -232,6 +232,9 @@ void RenderableSphericalGrid::initializeGL() {
+             }
+         );
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_gridProgram, _osmacLine);
++    }
+ 
+     glCreateVertexArrays(1, &_vao);
+     glEnableVertexArrayAttrib(_vao, 0);
+@@ -278,6 +281,31 @@ void RenderableSphericalGrid::render(const RenderData& data, RendererTasks&) {
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+     glEnable(GL_LINE_SMOOTH);
+ 
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++    }
++    if (osmacQuads) {
++        // osmac (P5): as quads, LineWidth px wide in a 2048^2 master
++        for (int i = 0; i < _latSegments + 1; i++) {
++            osmac::lines::draw(
++                _osmacLine,
++                { .vbo = _vbo },
++                osmac::lines::Mode::Loop,
++                _latitudeRenderInfo.first[i],
++                _latitudeRenderInfo.count[i]
++            );
++        }
++        osmac::lines::multiDrawStrips(
++            _osmacLine,
++            { .vbo = _vbo },
++            _longitudeRenderInfo.first.data(),
++            _longitudeRenderInfo.count.data(),
++            _longSegments
++        );
++        glBindVertexArray(0);
++    }
++    else {
+     glBindVertexArray(_vao);
+ 
+     // Render latitude rings
+@@ -297,6 +325,7 @@ void RenderableSphericalGrid::render(const RenderData& data, RendererTasks&) {
+     );
+ 
+     glBindVertexArray(0);
++    }
+ 
+     _gridProgram->deactivate();
+ 
+diff --git a/modules/base/rendering/grids/renderablesphericalgrid.h b/modules/base/rendering/grids/renderablesphericalgrid.h
+index 374f829..5e64270 100644
+--- a/modules/base/rendering/grids/renderablesphericalgrid.h
++++ b/modules/base/rendering/grids/renderablesphericalgrid.h
+@@ -28,6 +28,7 @@
+ #include <openspace/rendering/renderable.h>
+ 
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+ #include <openspace/properties/scalar/intproperty.h>
+ #include <openspace/properties/vector/vec3property.h>
+@@ -57,6 +58,8 @@ protected:
+     };
+ 
+     opengl::ProgramObject* _gridProgram = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     bool _gpuSupportsDouble = true;
+ 
+     Vec3Property _color;
+diff --git a/modules/base/rendering/renderablecartesianaxes.cpp b/modules/base/rendering/renderablecartesianaxes.cpp
+index 482f268..044f4fa 100644
+--- a/modules/base/rendering/renderablecartesianaxes.cpp
++++ b/modules/base/rendering/renderablecartesianaxes.cpp
+@@ -136,6 +136,9 @@ void RenderableCartesianAxes::initializeGL() {
+             );
+         }
+     );
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
+ 
+     glCreateBuffers(1, &_vbo);
+     constexpr std::array<Vertex, 4> Vertices = {
+@@ -195,10 +198,23 @@ void RenderableCartesianAxes::render(const RenderData& data, RendererTasks&) {
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+     glEnablei(GL_BLEND, 0);
+     glEnable(GL_LINE_SMOOTH);
+-    glLineWidth(3.f);
+-
+-    glBindVertexArray(_vao);
+-    glDrawElements(GL_LINES, 6, GL_UNSIGNED_INT, nullptr);
++    if (osmac::lines::enabled()) {
++        // osmac (P5): as quads, 3 px wide in a 2048^2 master (the stock width)
++        osmac::lines::setWidth(_osmacLine, 3.f, data.camera.projectionMatrix());
++        osmac::lines::draw(
++            _osmacLine,
++            { .vbo = _vbo, .ibo = _ibo },
++            osmac::lines::Mode::Lines,
++            0,
++            6
++        );
++    }
++    else {
++        glLineWidth(3.f);
++
++        glBindVertexArray(_vao);
++        glDrawElements(GL_LINES, 6, GL_UNSIGNED_INT, nullptr);
++    }
+     glBindVertexArray(0);
+ 
+     _program->deactivate();
+diff --git a/modules/base/rendering/renderablecartesianaxes.h b/modules/base/rendering/renderablecartesianaxes.h
+index 9db1f9b..5d4d5d1 100644
+--- a/modules/base/rendering/renderablecartesianaxes.h
++++ b/modules/base/rendering/renderablecartesianaxes.h
+@@ -29,6 +29,7 @@
+ 
+ #include <openspace/properties/vector/vec3property.h>
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ 
+ namespace openspace {
+ 
+@@ -50,6 +51,8 @@ protected:
+     };
+ 
+     opengl::ProgramObject* _program;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+ 
+     Vec3Property _xColor;
+     Vec3Property _yColor;
+diff --git a/modules/base/rendering/renderablenodeline.cpp b/modules/base/rendering/renderablenodeline.cpp
+index f594672..f4ae6f3 100644
+--- a/modules/base/rendering/renderablenodeline.cpp
++++ b/modules/base/rendering/renderablenodeline.cpp
+@@ -335,6 +335,10 @@ void RenderableNodeLine::initializeGL() {
+         );
+     }
+ 
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
++
+     glCreateBuffers(1, &_vbo);
+     glNamedBufferStorage(_vbo, 2 * sizeof(Vertex), nullptr, GL_DYNAMIC_STORAGE_BIT);
+ 
+@@ -417,10 +421,23 @@ void RenderableNodeLine::render(const RenderData& data, RendererTasks&) {
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+     glEnablei(GL_BLEND, 0);
+     glEnable(GL_LINE_SMOOTH);
+-    glLineWidth(_lineWidth);
++    if (osmac::lines::enabled()) {
++        // osmac (P5): as a quad, LineWidth px wide in a 2048^2 master
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++        osmac::lines::draw(
++            _osmacLine,
++            { .vbo = _vbo },
++            osmac::lines::Mode::Lines,
++            0,
++            2
++        );
++    }
++    else {
++        glLineWidth(_lineWidth);
+ 
+-    glBindVertexArray(_vao);
+-    glDrawArrays(GL_LINES, 0, 2);
++        glBindVertexArray(_vao);
++        glDrawArrays(GL_LINES, 0, 2);
++    }
+     glBindVertexArray(0);
+ 
+     _program->deactivate();
+diff --git a/modules/base/rendering/renderablenodeline.h b/modules/base/rendering/renderablenodeline.h
+index 7aaa48c..72965ff 100644
+--- a/modules/base/rendering/renderablenodeline.h
++++ b/modules/base/rendering/renderablenodeline.h
+@@ -29,6 +29,7 @@
+ 
+ #include <openspace/glm.h>
+ #include <openspace/opengl/gl.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/stringproperty.h>
+ #include <openspace/properties/scalar/boolproperty.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+@@ -63,6 +64,8 @@ private:
+     void render(const RenderData& data, RendererTasks& rendererTask) override;
+ 
+     opengl::ProgramObject* _program = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     bool _gpuSupportsDouble = true;
+     GLuint _vao = 0;
+     GLuint _vbo = 0;
+diff --git a/modules/base/rendering/renderabletrail.cpp b/modules/base/rendering/renderabletrail.cpp
+index 590f54b..077716e 100644
+--- a/modules/base/rendering/renderabletrail.cpp
++++ b/modules/base/rendering/renderabletrail.cpp
+@@ -313,6 +313,9 @@ void RenderableTrail::initializeGL() {
+         opengl::updateUniformLocations(*_programObject, _uniformCache);
+         opengl::updateUniformLocations(*_programObject, _uniformCacheFloat);
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_programObject, _osmacLine);
++    }
+ }
+ 
+ void RenderableTrail::deinitializeGL() {
+@@ -414,7 +417,24 @@ void RenderableTrail::internalRender(bool renderLines, bool renderPoints,
+     };
+ 
+     glBindVertexArray(info._vao);
+-    if (renderLines) {
++    if (renderLines && _osmacUseQuads) {
++        // osmac (P5): the strip as quads, LineWidth px wide in a 2048^2 master
++        _programObject->setUniform(_uniformCache.renderPhase, RenderPhaseLines);
++        osmac::lines::setWidth(
++            _osmacLine,
++            _appearance.lineWidth,
++            glm::mat4(data.camera.projectionMatrix())
++        );
++        osmac::lines::draw(
++            _osmacLine,
++            { .vbo = info._vbo, .ibo = info._ibo, .strideFloats = 3 },
++            osmac::lines::Mode::Strip,
++            info.first,
++            info.count
++        );
++        glBindVertexArray(info._vao);
++    }
++    else if (renderLines) {
+         _programObject->setUniform(_uniformCache.renderPhase, RenderPhaseLines);
+         // Subclasses of this renderer might be using the index array or might now be so
+         // we check if there is data available and if there isn't, we use the glDrawArrays
+@@ -487,7 +507,18 @@ void RenderableTrail::render(const RenderData& data, RendererTasks&) {
+     const bool renderPoints = (_appearance.renderingModes == RenderingModePoints) ||
+                               (_appearance.renderingModes == RenderingModeLinesPoints);
+ 
+-    if (renderLines) {
++    // osmac (P5): quads unless the trail is under about two master pixels across
++    {
++        const glm::dvec3 centre = glm::dvec3(
++            modelTransform * _primaryRenderInformation._localTransform *
++            glm::dvec4(0.0, 0.0, 0.0, 1.0)
++        );
++        _osmacUseQuads = osmac::lines::worthQuads(
++            boundingSphere(),
++            glm::distance(centre, data.camera.eyePosition())
++        );
++    }
++    if (renderLines && !_osmacUseQuads) {
+         glLineWidth(std::ceil((2.f * 1.f + _appearance.lineWidth) * std::sqrt(2.f)));
+     }
+     if (renderPoints) {
+diff --git a/modules/base/rendering/renderabletrail.h b/modules/base/rendering/renderabletrail.h
+index 728f8be..98b53ea 100644
+--- a/modules/base/rendering/renderabletrail.h
++++ b/modules/base/rendering/renderabletrail.h
+@@ -30,6 +30,7 @@
+ #include <openspace/misc/managedmemoryuniqueptr.h>
+ #include <openspace/opengl/gl.h>
+ #include <openspace/opengl/uniformcache.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/optionproperty.h>
+ #include <openspace/properties/scalar/boolproperty.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+@@ -205,6 +206,10 @@ private:
+     UniformCache(modelViewTransform) _uniformCacheDouble;
+ 
+     UniformCache(modelViewTransform_hi, modelViewTransform_lo) _uniformCacheFloat;
++    /// osmac (P5): the line quads' uniforms, and whether this frame draws quads (not
++    /// when the trail is too small on the dome to need them)
++    osmac::lines::Uniforms _osmacLine;
++    bool _osmacUseQuads = false;
+ };
+ 
+ } // namespace openspace
+diff --git a/modules/base/shaders/axes_fs.glsl b/modules/base/shaders/axes_fs.glsl
+index f019be9..805e2c7 100644
+--- a/modules/base/shaders/axes_fs.glsl
++++ b/modules/base/shaders/axes_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 positionViewSpace;
+   vec3 positionModelSpace;
+@@ -45,6 +51,11 @@ Fragment getFragment() {
+   Fragment frag;
+   frag.color.rgb = colorComp.x * xColor + colorComp.y * yColor + colorComp.z * zColor;
+   frag.color.a = opacity;
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.screenSpaceDepth;
+   frag.gPosition = in_data.positionViewSpace;
+   frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+diff --git a/modules/base/shaders/axes_vs.glsl b/modules/base/shaders/axes_vs.glsl
+index cb57812..69be48d 100644
+--- a/modules/base/shaders/axes_vs.glsl
++++ b/modules/base/shaders/axes_vs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -37,10 +43,27 @@ uniform mat4 projectionTransform;
+ 
+ 
+ void main() {
+-  vec4 positionViewSpace = modelViewTransform * vec4(in_position, 1.0);
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  vec4 positionViewSpace = modelViewTransform * vec4(position, 1.0);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other =
++      modelViewTransform * vec4(osmacLinePosition(osmacCorner.other), 1.0);
++    const vec4 neighbor =
++      modelViewTransform * vec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0);
++    positionViewSpace = osmacLineExpand(positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   gl_Position = projectionTransform * positionViewSpace;
+   gl_Position.z = 0.0;
+   out_data.positionViewSpace = positionViewSpace;
+-  out_data.positionModelSpace = in_position;
++  out_data.positionModelSpace = position;
+   out_data.screenSpaceDepth = gl_Position.w;
+ }
+diff --git a/modules/base/shaders/grid_fs.glsl b/modules/base/shaders/grid_fs.glsl
+index b7019f7..28ecb68 100644
+--- a/modules/base/shaders/grid_fs.glsl
++++ b/modules/base/shaders/grid_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 positionViewSpace;
+   float depthClipSpace;
+@@ -36,6 +42,11 @@ uniform float opacity;
+ Fragment getFragment() {
+   Fragment frag;
+   frag.color = vec4(gridColor, opacity);
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.depthClipSpace;
+   frag.gPosition = in_data.positionViewSpace;
+   frag.gNormal = vec4(0.0, 0.0, -1.0, 1.0); // There is no normal here
+diff --git a/modules/base/shaders/grid_vs.glsl b/modules/base/shaders/grid_vs.glsl
+index 356715f..0f3233d 100644
+--- a/modules/base/shaders/grid_vs.glsl
++++ b/modules/base/shaders/grid_vs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -36,10 +42,29 @@ uniform dmat4 modelViewProjection;
+ 
+ 
+ void main() {
+-  dvec4 positionClipSpace = modelViewProjection * dvec4(in_position, 1.0);
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  dvec4 positionClipSpace = modelViewProjection * dvec4(position, 1.0);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 otherClipSpace =
++      vec4(modelViewProjection * dvec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighborClipSpace =
++      vec4(modelViewProjection * dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    positionClipSpace = dvec4(
++      osmacLineExpandClip(vec4(positionClipSpace), otherClipSpace, neighborClipSpace, osmacCorner)
++    );
++  }
++#endif
+   positionClipSpace.z = 0.0;
+   out_data.depthClipSpace = float(positionClipSpace.w);
+   gl_Position = vec4(positionClipSpace);
+ 
+-  out_data.positionViewSpace = vec4(modelView * dvec4(in_position, 1.0));
++  out_data.positionViewSpace = vec4(modelView * dvec4(position, 1.0));
+ }
+diff --git a/modules/base/shaders/grid_vs_float.glsl b/modules/base/shaders/grid_vs_float.glsl
+index 8e95d70..038ee4f 100644
+--- a/modules/base/shaders/grid_vs_float.glsl
++++ b/modules/base/shaders/grid_vs_float.glsl
+@@ -26,6 +26,12 @@
+ 
+ #include "df64.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -39,12 +45,38 @@ uniform mat4 modelViewProjection_hi;
+ uniform mat4 modelViewProjection_lo;
+ 
+ void main() {
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
+   vec4 positionClipSpace = df64_mat4_mul_vec4(
+     modelViewProjection_hi,
+     modelViewProjection_lo,
+-    in_position,
++    position,
+     1.0
+   );
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 otherClipSpace = df64_mat4_mul_vec4(
++      modelViewProjection_hi,
++      modelViewProjection_lo,
++      osmacLinePosition(osmacCorner.other),
++      1.0
++    );
++    const vec4 neighborClipSpace = df64_mat4_mul_vec4(
++      modelViewProjection_hi,
++      modelViewProjection_lo,
++      osmacLinePosition(osmacLineNeighbor(osmacCorner)),
++      1.0
++    );
++    positionClipSpace =
++      osmacLineExpandClip(positionClipSpace, otherClipSpace, neighborClipSpace, osmacCorner);
++  }
++#endif
+   positionClipSpace.z = 0.0;
+   out_data.depthClipSpace = positionClipSpace.w;
+   gl_Position = positionClipSpace;
+@@ -52,7 +84,7 @@ void main() {
+   out_data.positionViewSpace = df64_mat4_mul_vec4(
+     modelView_hi,
+     modelView_lo,
+-    in_position,
++    position,
+     1.0
+   );
+ }
+diff --git a/modules/base/shaders/line_fs.glsl b/modules/base/shaders/line_fs.glsl
+index 13183ed..a78c7d5 100644
+--- a/modules/base/shaders/line_fs.glsl
++++ b/modules/base/shaders/line_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 positionViewSpace;
+   float depth;
+@@ -35,6 +41,11 @@ uniform vec4 color;
+ Fragment getFragment() {
+   Fragment frag;
+   frag.color = color;
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.depth;
+   frag.gPosition = in_data.positionViewSpace;
+   frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+diff --git a/modules/base/shaders/line_vs.glsl b/modules/base/shaders/line_vs.glsl
+index e72ea16..44433bc 100644
+--- a/modules/base/shaders/line_vs.glsl
++++ b/modules/base/shaders/line_vs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -36,7 +42,25 @@ uniform mat4 projectionTransform;
+ 
+ 
+ void main() {
+-  out_data.positionViewSpace = vec4(modelViewTransform * dvec4(in_position, 1.0));
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  out_data.positionViewSpace = vec4(modelViewTransform * dvec4(position, 1.0));
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighbor =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    out_data.positionViewSpace =
++      osmacLineExpand(out_data.positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   gl_Position = projectionTransform * out_data.positionViewSpace;
+   out_data.depth = gl_Position.w;
+ 
+diff --git a/modules/base/shaders/line_vs_float.glsl b/modules/base/shaders/line_vs_float.glsl
+index c855b03..d576175 100644
+--- a/modules/base/shaders/line_vs_float.glsl
++++ b/modules/base/shaders/line_vs_float.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -35,7 +41,23 @@ uniform mat4 modelViewTransform;
+ uniform mat4 projectionTransform;
+ 
+ void main() {
+-  out_data.positionViewSpace = modelViewTransform * vec4(in_position, 1.0);
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  out_data.positionViewSpace = modelViewTransform * vec4(position, 1.0);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other = modelViewTransform * vec4(osmacLinePosition(osmacCorner.other), 1.0);
++    const vec4 neighbor = modelViewTransform * vec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0);
++    out_data.positionViewSpace =
++      osmacLineExpand(out_data.positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   gl_Position = projectionTransform * out_data.positionViewSpace;
+   out_data.depth = gl_Position.w;
+ 
+diff --git a/modules/base/shaders/renderabletrail_fs.glsl b/modules/base/shaders/renderabletrail_fs.glsl
+index cea2abc..942c17f 100644
+--- a/modules/base/shaders/renderabletrail_fs.glsl
++++ b/modules/base/shaders/renderabletrail_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 gPosition;
+   float positionDepth;
+@@ -58,6 +64,13 @@ Fragment getFragment() {
+     frag.color.a *= circleClipping;
+   }
+   else {
++#ifdef OSMAC_LINE_QUADS_FS
++    if (osmacLineQuadPhase) {
++      // The quad's own coverage replaces the stock across-the-line falloff
++      frag.color.a *= osmacLineCoverage();
++    }
++    else {
++#endif
+     // We can't expect a viewport of the form (0, 0, res.x, res.y) used to convert the
+     // window coordinates from gl_FragCoord into [0, 1] coordinates, so we need to use
+     // this more complicated method that is also used in the FXAA and HDR rendering steps
+@@ -74,6 +87,9 @@ Fragment getFragment() {
+     else {
+       frag.color.a *= pow(float((dLW - distanceCenter) / dLW), BlendFactor);
+     }
++#ifdef OSMAC_LINE_QUADS_FS
++    }
++#endif
+   }
+ 
+   frag.gPosition = in_data.gPosition;
+diff --git a/modules/base/shaders/renderabletrail_fs_float.glsl b/modules/base/shaders/renderabletrail_fs_float.glsl
+index 419e68e..071b69d 100644
+--- a/modules/base/shaders/renderabletrail_fs_float.glsl
++++ b/modules/base/shaders/renderabletrail_fs_float.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 gPosition;
+   float positionDepth;
+@@ -55,6 +61,13 @@ Fragment getFragment() {
+     frag.color.a *= circleClipping;
+   }
+   else {
++#ifdef OSMAC_LINE_QUADS_FS
++    if (osmacLineQuadPhase) {
++      // The quad's own coverage replaces the stock across-the-line falloff
++      frag.color.a *= osmacLineCoverage();
++    }
++    else {
++#endif
+     vec2 xy = vec2(gl_FragCoord.xy);
+     xy -= viewport.xy;
+ 
+@@ -68,6 +81,9 @@ Fragment getFragment() {
+     else {
+       frag.color.a *= pow((dLW - distanceCenter) / dLW, BlendFactor);
+     }
++#ifdef OSMAC_LINE_QUADS_FS
++    }
++#endif
+   }
+ 
+   frag.gPosition = in_data.gPosition;
+diff --git a/modules/base/shaders/renderabletrail_vs.glsl b/modules/base/shaders/renderabletrail_vs.glsl
+index 66d7089..1b1e488 100644
+--- a/modules/base/shaders/renderabletrail_vs.glsl
++++ b/modules/base/shaders/renderabletrail_vs.glsl
+@@ -26,6 +26,12 @@
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_pointPosition;
+ 
+ out Data {
+@@ -59,7 +65,16 @@ const int VertexSortingNoSorting = 2;
+ 
+ 
+ void main() {
+-  int modId = gl_VertexID;
++  int vertexId = gl_VertexID;
++  vec3 pointPosition = in_pointPosition;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    vertexId = osmacCorner.vertex;
++  }
++#endif
++  int modId = vertexId;
+ 
+   if ((vertexSortingMethod != VertexSortingNoSorting) && useLineFade) {
+     float id = 0;
+@@ -70,7 +85,7 @@ void main() {
+     }
+     else {
+         // Account for a potential rolling buffer
+-        modId = gl_VertexID - idOffset;
++        modId = vertexId - idOffset;
+         if (modId < 0) {
+           modId += nVertices;
+         }
+@@ -103,7 +118,23 @@ void main() {
+     out_data.fade = 1.0;
+   }
+ 
+-  out_data.gPosition = vec4(modelViewTransform * dvec4(in_pointPosition, 1.0));
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    out_data.gPosition = osmacLineExpand(
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.vertex), 1.0)),
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.other), 1.0)),
++      vec4(modelViewTransform *
++        dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0)),
++      osmacCorner
++    );
++  }
++  else {
++    osmacLineNoQuad();
++    out_data.gPosition = vec4(modelViewTransform * dvec4(pointPosition, 1.0));
++  }
++#else
++  out_data.gPosition = vec4(modelViewTransform * dvec4(pointPosition, 1.0));
++#endif
+   vec4 positionClipSpace = projectionTransform * out_data.gPosition;
+   out_data.positionDepth = positionClipSpace.w;
+ 
+diff --git a/modules/base/shaders/renderabletrail_vs_float.glsl b/modules/base/shaders/renderabletrail_vs_float.glsl
+index 14b7853..c0766b8 100644
+--- a/modules/base/shaders/renderabletrail_vs_float.glsl
++++ b/modules/base/shaders/renderabletrail_vs_float.glsl
+@@ -27,6 +27,12 @@
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_pointPosition;
+ 
+ out Data {
+@@ -60,7 +66,16 @@ const int VertexSortingOldestFirst = 1;
+ const int VertexSortingNoSorting = 2;
+ 
+ void main() {
+-  int modId = gl_VertexID;
++  int vertexId = gl_VertexID;
++  vec3 pointPosition = in_pointPosition;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    vertexId = osmacCorner.vertex;
++  }
++#endif
++  int modId = vertexId;
+ 
+   if ((vertexSortingMethod != VertexSortingNoSorting) && useLineFade) {
+     float id = 0;
+@@ -69,7 +84,7 @@ void main() {
+       id = float(floatingOffset + modId) / float(max(1, numberOfUniqueVertices - 1));
+     }
+     else {
+-      modId = gl_VertexID - idOffset;
++      modId = vertexId - idOffset;
+       if (modId < 0) {
+         modId += nVertices;
+       }
+@@ -100,12 +115,47 @@ void main() {
+     out_data.fade = 1.0;
+   }
+ 
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    out_data.gPosition = osmacLineExpand(
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacCorner.vertex),
++        1.0
++      ),
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacCorner.other),
++        1.0
++      ),
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacLineNeighbor(osmacCorner)),
++        1.0
++      ),
++      osmacCorner
++    );
++  }
++  else {
++    osmacLineNoQuad();
++    out_data.gPosition = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      pointPosition,
++      1.0
++    );
++  }
++#else
+   out_data.gPosition = df64_mat4_mul_vec4(
+     modelViewTransform_hi,
+     modelViewTransform_lo,
+-    in_pointPosition,
++    pointPosition,
+     1.0
+   );
++#endif
+   vec4 positionClipSpace = projectionTransform * out_data.gPosition;
+   out_data.positionDepth = positionClipSpace.w;
+ 
+diff --git a/modules/digitaluniverse/rendering/renderabledumeshes.cpp b/modules/digitaluniverse/rendering/renderabledumeshes.cpp
+index 2e36b27..01559ff 100644
+--- a/modules/digitaluniverse/rendering/renderabledumeshes.cpp
++++ b/modules/digitaluniverse/rendering/renderabledumeshes.cpp
+@@ -307,6 +307,9 @@ void RenderableDUMeshes::initializeGL() {
+         );
+         opengl::updateUniformLocations(*_program, _uniformCacheFloat);
+     }
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
+ 
+     createMeshes();
+ 
+@@ -366,6 +369,10 @@ void RenderableDUMeshes::renderMeshes(const RenderData&,
+ 
+     const auto colorUniform = _gpuSupportsDouble ?
+         _uniformCache.color : _uniformCacheFloat.color;
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, glm::mat4(projectionMatrix));
++    }
+ 
+     for (const std::pair<const int, RenderingMesh>& pair : _renderingMeshesMap) {
+         _program->setUniform(colorUniform, _meshColorMap[pair.second.colorIndex]);
+@@ -375,6 +382,33 @@ void RenderableDUMeshes::renderMeshes(const RenderData&,
+                 case Solid:
+                     break;
+                 case Wire:
++                    if (osmacQuads) {
++                        // osmac (P5): the strip as quads, LineWidth px wide in a
++                        // 2048^2 master. Only from a buffer that holds the strip: the
++                        // column buffers of grids are created empty (stock), so those
++                        // stay stock draws
++                        GLint64 size = 0;
++                        glGetNamedBufferParameteri64v(
++                            pair.second.vboArray[i],
++                            GL_BUFFER_SIZE,
++                            &size
++                        );
++                        if (size >= GLint64(pair.second.numV) * 3 * GLint64(sizeof(float)))
++                        {
++                            osmac::lines::draw(
++                                _osmacLine,
++                                {
++                                    .vbo = pair.second.vboArray[i],
++                                    .ibo = 0,
++                                    .strideFloats = 3
++                                },
++                                osmac::lines::Mode::Strip,
++                                0,
++                                pair.second.numV
++                            );
++                            break;
++                        }
++                    }
+                     glLineWidth(_lineWidth);
+                     glDrawArrays(GL_LINE_STRIP, 0, pair.second.numV);
+                     global::renderEngine->openglStateCache().resetLineState();
+diff --git a/modules/digitaluniverse/rendering/renderabledumeshes.h b/modules/digitaluniverse/rendering/renderabledumeshes.h
+index e70b266..246bed9 100644
+--- a/modules/digitaluniverse/rendering/renderabledumeshes.h
++++ b/modules/digitaluniverse/rendering/renderabledumeshes.h
+@@ -30,6 +30,7 @@
+ #include <openspace/data/dataloader.h>
+ #include <openspace/opengl/gl.h>
+ #include <openspace/opengl/uniformcache.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/optionproperty.h>
+ #include <openspace/properties/scalar/boolproperty.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+@@ -118,6 +119,8 @@ private:
+         color) _uniformCache;
+     UniformCache(modelViewTransform_hi, modelViewTransform_lo, projectionTransform,
+         alphaValue, color) _uniformCacheFloat;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     std::shared_ptr<fontrendering::Font> _font = nullptr;
+ 
+     std::filesystem::path _speckFile;
+diff --git a/modules/digitaluniverse/shaders/dumesh_fs.glsl b/modules/digitaluniverse/shaders/dumesh_fs.glsl
+index 27de5d7..bbdd3ad 100644
+--- a/modules/digitaluniverse/shaders/dumesh_fs.glsl
++++ b/modules/digitaluniverse/shaders/dumesh_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 positionViewSpace;
+   float screenSpaceDepth;
+@@ -40,6 +46,11 @@ Fragment getFragment() {
+ 
+   Fragment frag;
+   frag.color = vec4(color, alphaValue);
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.screenSpaceDepth;
+   frag.gPosition = in_data.positionViewSpace;
+   frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+diff --git a/modules/digitaluniverse/shaders/dumesh_vs.glsl b/modules/digitaluniverse/shaders/dumesh_vs.glsl
+index de42e7a..0bd2141 100644
+--- a/modules/digitaluniverse/shaders/dumesh_vs.glsl
++++ b/modules/digitaluniverse/shaders/dumesh_vs.glsl
+@@ -26,6 +26,12 @@
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -38,7 +44,25 @@ uniform dmat4 projectionTransform;
+ 
+ 
+ void main() {
+-  dvec4 positionViewSpace = modelViewTransform * dvec4(in_position, 1.0);
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  dvec4 positionViewSpace = modelViewTransform * dvec4(position, 1.0);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighbor =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    positionViewSpace =
++      dvec4(osmacLineExpand(vec4(positionViewSpace), other, neighbor, osmacCorner));
++  }
++#endif
+   vec4 positionClipSpace = vec4(projectionTransform * positionViewSpace);
+   gl_Position = vec4(z_normalization(positionClipSpace));
+ 
+diff --git a/modules/digitaluniverse/shaders/dumesh_vs_float.glsl b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
+index 0bc7d01..e28bb50 100644
+--- a/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
++++ b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
+@@ -27,6 +27,12 @@
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -39,12 +45,37 @@ uniform mat4 modelViewTransform_lo;
+ uniform mat4 projectionTransform;
+ 
+ void main() {
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
+   vec4 positionViewSpace = df64_mat4_mul_vec4(
+     modelViewTransform_hi,
+     modelViewTransform_lo,
+-    in_position,
++    position,
+     1.0
+   );
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      osmacLinePosition(osmacCorner.other),
++      1.0
++    );
++    const vec4 neighbor = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      osmacLinePosition(osmacLineNeighbor(osmacCorner)),
++      1.0
++    );
++    positionViewSpace = osmacLineExpand(positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   vec4 positionClipSpace = projectionTransform * positionViewSpace;
+   gl_Position = z_normalization(positionClipSpace);
+ 
+diff --git a/modules/space/rendering/renderableconstellationbounds.cpp b/modules/space/rendering/renderableconstellationbounds.cpp
+index ba71215..39fe99f 100644
+--- a/modules/space/rendering/renderableconstellationbounds.cpp
++++ b/modules/space/rendering/renderableconstellationbounds.cpp
+@@ -175,6 +175,9 @@ void RenderableConstellationBounds::initializeGL() {
+     );
+ 
+     opengl::updateUniformLocations(*_program, _uniformCache);
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
+ 
+     glCreateBuffers(1, &_vbo);
+     glNamedBufferStorage(
+@@ -230,12 +233,29 @@ void RenderableConstellationBounds::render(const RenderData& data, RendererTasks
+     _program->setUniform(_uniformCache.color, _color);
+     _program->setUniform(_uniformCache.opacity, opacity());
+ 
+-    glLineWidth(_lineWidth);
++    if (osmac::lines::enabled()) {
++        // osmac (P5): the loops as quads, LineWidth px wide in a 2048^2 master
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++        for (const ConstellationBound& bound : _constellationBounds) {
++            if (bound.isEnabled) {
++                osmac::lines::draw(
++                    _osmacLine,
++                    { .vbo = _vbo, .ibo = 0, .strideFloats = 3 },
++                    osmac::lines::Mode::Loop,
++                    bound.startIndex,
++                    bound.nVertices
++                );
++            }
++        }
++    }
++    else {
++        glLineWidth(_lineWidth);
+ 
+-    glBindVertexArray(_vao);
+-    for (const ConstellationBound& bound : _constellationBounds) {
+-        if (bound.isEnabled) {
+-            glDrawArrays(GL_LINE_LOOP, bound.startIndex, bound.nVertices);
++        glBindVertexArray(_vao);
++        for (const ConstellationBound& bound : _constellationBounds) {
++            if (bound.isEnabled) {
++                glDrawArrays(GL_LINE_LOOP, bound.startIndex, bound.nVertices);
++            }
+         }
+     }
+     glBindVertexArray(0);
+diff --git a/modules/space/rendering/renderableconstellationbounds.h b/modules/space/rendering/renderableconstellationbounds.h
+index e4d014f..e26e2c0 100644
+--- a/modules/space/rendering/renderableconstellationbounds.h
++++ b/modules/space/rendering/renderableconstellationbounds.h
+@@ -29,6 +29,7 @@
+ 
+ #include <openspace/opengl/gl.h>
+ #include <openspace/opengl/uniformcache.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/stringproperty.h>
+ #include <openspace/properties/vector/vec3property.h>
+ 
+@@ -109,6 +110,8 @@ private:
+     GLuint _vbo = 0;
+     UniformCache(campos, objpos, camrot, scaling, viewProjection, modelTransform, color,
+         opacity) _uniformCache;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+ };
+ 
+ } // namespace openspace
+diff --git a/modules/space/rendering/renderableconstellationlines.cpp b/modules/space/rendering/renderableconstellationlines.cpp
+index 43e2229..569133d 100644
+--- a/modules/space/rendering/renderableconstellationlines.cpp
++++ b/modules/space/rendering/renderableconstellationlines.cpp
+@@ -72,6 +72,30 @@ namespace {
+         }
+     };
+ 
++    // osmac (P5): one colour for every constellation, set live
++    constexpr BoolPropertyInfo UseSingleColorInfo = {
++        .identifier = "UseSingleColor",
++        .name = "Use a single color",
++        .description = "If enabled, every constellation is drawn in the color set in "
++            "Color, instead of the colors given in the asset.",
++        .visibility = Visibility::User,
++        .defaults = {
++            .value = false
++        }
++    };
++
++    constexpr Vec3PropertyInfo ColorInfo = {
++        .identifier = "Color",
++        .name = "Color",
++        .description = "The color of every constellation when Use a single color is "
++            "enabled.",
++        .visibility = Visibility::User,
++        .defaults = {
++            .value = glm::vec3(0.6f, 0.4f, 0.4f),
++            .minMax = { glm::vec3(0.f), glm::vec3(1.f) }
++        }
++    };
++
+     // @TODO (2025-01-07, emmbr) I did not add any description of the file format below,
+     // since we intend for this to be changed in a relatively near future. When that is
+     // done, update the description.
+@@ -131,6 +155,8 @@ RenderableConstellationLines::RenderableConstellationLines(const Dictionary& dic
+     : RenderableConstellationsBase(dictionary)
+     , _speckFile(FileInfo)
+     , _drawElements(DrawElementsInfo)
++    , _useSingleColor(UseSingleColorInfo)
++    , _singleColor(ColorInfo)
+ {
+     const Parameters p = codegen::bake<Parameters>(dictionary);
+ 
+@@ -142,6 +168,10 @@ RenderableConstellationLines::RenderableConstellationLines(const Dictionary& dic
+     _drawElements = p.drawElements.value_or(_drawElements);
+     addProperty(_drawElements);
+ 
++    addProperty(_useSingleColor);
++    _singleColor.setViewOption(Property::ViewOptions::Color);
++    addProperty(_singleColor);
++
+     if (p.unit.has_value()) {
+         _constellationUnit = codegen::map<DistanceUnit>(*p.unit);
+     }
+@@ -255,6 +285,10 @@ void RenderableConstellationLines::initializeGL() {
+         opengl::updateUniformLocations(*_program, _uniformCacheFloat);
+     }
+ 
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
++
+     createConstellations();
+ }
+ 
+@@ -293,6 +327,10 @@ void RenderableConstellationLines::renderConstellations(const RenderData&,
+         _program->setUniform(_uniformCacheFloat.projectionTransform, glm::mat4(projectionMatrix));
+     }
+     _program->setUniform(_uniformCacheCommon.opacity, opacity());
++    const bool osmacQuads = osmac::lines::enabled();
++    if (osmacQuads) {
++        osmac::lines::setWidth(_osmacLine, _lineWidth, glm::mat4(projectionMatrix));
++    }
+ 
+     using ConstellationKeyValuePair = std::pair<const int, ConstellationLine>;
+     for (const ConstellationKeyValuePair& pair : _renderingConstellationsMap)
+@@ -303,9 +341,23 @@ void RenderableConstellationLines::renderConstellations(const RenderData&,
+ 
+         _program->setUniform(
+             _uniformCacheCommon.color,
+-            _constellationColorMap[pair.second.colorIndex]
++            _useSingleColor ?
++                _singleColor.value() :
++                _constellationColorMap[pair.second.colorIndex]
+         );
+ 
++        if (osmacQuads) {
++            // osmac (P5): the strip as quads, LineWidth px wide in a 2048^2 master
++            osmac::lines::draw(
++                _osmacLine,
++                { .vbo = pair.second.vbo, .ibo = 0, .strideFloats = 3 },
++                osmac::lines::Mode::Strip,
++                0,
++                pair.second.numV
++            );
++            continue;
++        }
++
+         glBindVertexArray(pair.second.vao);
+ 
+         glLineWidth(_lineWidth);
+diff --git a/modules/space/rendering/renderableconstellationlines.h b/modules/space/rendering/renderableconstellationlines.h
+index da1e133..8c06939 100644
+--- a/modules/space/rendering/renderableconstellationlines.h
++++ b/modules/space/rendering/renderableconstellationlines.h
+@@ -29,8 +29,10 @@
+ 
+ #include <openspace/opengl/gl.h>
+ #include <openspace/opengl/uniformcache.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/stringproperty.h>
+ #include <openspace/properties/scalar/boolproperty.h>
++#include <openspace/properties/vector/vec3property.h>
+ #include <openspace/util/distanceconversion.h>
+ #include <unordered_map>
+ 
+@@ -75,12 +77,17 @@ private:
+ 
+     StringProperty _speckFile;
+     BoolProperty _drawElements;
++    /// osmac (P5): one colour for every constellation, set live
++    BoolProperty _useSingleColor;
++    Vec3Property _singleColor;
+ 
+     std::unique_ptr<opengl::ProgramObject> _program = nullptr;
+     UniformCache(opacity, color) _uniformCacheCommon;
+     UniformCache(modelViewTransform, projectionTransform) _uniformCacheDouble;
+     UniformCache(modelViewTransform_hi, modelViewTransform_lo, projectionTransform) _uniformCacheFloat;
+     bool _gpuSupportsDouble = true;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+ 
+     DistanceUnit _constellationUnit = DistanceUnit::Parsec;
+ 
+diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
+index 050eebe..cb907d9 100644
+--- a/modules/space/rendering/renderableorbitalkepler.cpp
++++ b/modules/space/rendering/renderableorbitalkepler.cpp
+@@ -591,6 +591,9 @@ void RenderableOrbitalKepler::initializeGL() {
+         );
+ 
+         opengl::updateUniformLocations(*_trailProgram, _uniformTrailCacheFloat);
++        if (osmac::lines::enabled()) {
++            osmac::lines::updateUniformLocations(*_trailProgram, _osmacLine);
++        }
+         opengl::updateUniformLocations(*_pointProgram, _uniformPointCacheFloat);
+     }
+ 
+@@ -852,15 +855,34 @@ void RenderableOrbitalKepler::render(const RenderData& data, RendererTasks&) {
+             _trailProgram->setUniform(_uniformTrailCacheFloat.colorFadeCutoffValue, 0.05f);
+         }
+ 
+-        glLineWidth(_appearance.trailWidth);
+-
+-        glBindVertexArray(_vertexArray);
+-        glMultiDrawArrays(
+-            GL_LINE_STRIP,
+-            _startIndexTrails.data(),
+-            _segmentSizeTrails.data(),
+-            _lineDrawCount
+-        );
++        if (osmac::lines::enabled() && !_gpuSupportsDouble) {
++            // osmac (P5): the strips as quads, TrailWidth px wide in a 2048^2 master
++            static_assert(sizeof(TrailVBOLayout) == 40, "osmaclinequads: layout");
++            static_assert(offsetof(TrailVBOLayout, time) == 16, "osmaclinequads");
++            osmac::lines::setWidth(
++                _osmacLine,
++                _appearance.trailWidth,
++                data.camera.projectionMatrix()
++            );
++            osmac::lines::multiDrawStrips(
++                _osmacLine,
++                { .vbo = _vertexBuffer, .ibo = 0, .strideFloats = 10 },
++                _startIndexTrails.data(),
++                _segmentSizeTrails.data(),
++                _lineDrawCount
++            );
++        }
++        else {
++            glLineWidth(_appearance.trailWidth);
++
++            glBindVertexArray(_vertexArray);
++            glMultiDrawArrays(
++                GL_LINE_STRIP,
++                _startIndexTrails.data(),
++                _segmentSizeTrails.data(),
++                _lineDrawCount
++            );
++        }
+         glBindVertexArray(0);
+ 
+         _trailProgram->deactivate();
+diff --git a/modules/space/rendering/renderableorbitalkepler.h b/modules/space/rendering/renderableorbitalkepler.h
+index df033f0..152ed43 100644
+--- a/modules/space/rendering/renderableorbitalkepler.h
++++ b/modules/space/rendering/renderableorbitalkepler.h
+@@ -26,6 +26,7 @@
+ #define __OPENSPACE_MODULE_SPACE___RENDERABLEORBITALKEPLER___H__
+ 
+ #include <openspace/rendering/renderable.h>
++#include <openspace/rendering/osmaclinequads.h>
+ 
+ #include <modules/space/kepler.h>
+ #include <openspace/opengl/programobject.h>
+@@ -151,6 +152,8 @@ private:
+     UniformCache(modelViewTransform_hi, modelViewTransform_lo, projectionTransform,
+         trailFadeExponent, colorFadeCutoffValue, inGameTime, color, opacity)
+         _uniformTrailCacheFloat;
++    /// osmac (P5): the line quads' uniforms (float trail shaders only)
++    osmac::lines::Uniforms _osmacLine;
+ 
+     /// Point cache
+     UniformCache(modelTransform, viewTransform, projectionTransform, renderOption,
+diff --git a/modules/space/rendering/renderabletravelspeed.cpp b/modules/space/rendering/renderabletravelspeed.cpp
+index 2cfde8e..f75664f 100644
+--- a/modules/space/rendering/renderabletravelspeed.cpp
++++ b/modules/space/rendering/renderabletravelspeed.cpp
+@@ -286,6 +286,10 @@ void RenderableTravelSpeed::initializeGL() {
+         );
+     }
+ 
++    if (osmac::lines::enabled()) {
++        osmac::lines::updateUniformLocations(*_shaderProgram, _osmacLine);
++    }
++
+     glCreateBuffers(1, &_vbo);
+     glNamedBufferStorage(_vbo, sizeof(VertexPositions), nullptr, GL_DYNAMIC_STORAGE_BIT);
+ 
+@@ -400,9 +404,22 @@ void RenderableTravelSpeed::render(const RenderData& data, RendererTasks&) {
+     _shaderProgram->setUniform("lineColor", _lineColor);
+     _shaderProgram->setUniform("opacity", opacity());
+ 
+-    glLineWidth(_lineWidth);
+-    glBindVertexArray(_vao);
+-    glDrawArrays(GL_LINE_STRIP, 0, 3);
++    if (osmac::lines::enabled()) {
++        // osmac (P5): as quads, LineWidth px wide in a 2048^2 master
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++        osmac::lines::draw(
++            _osmacLine,
++            { .vbo = _vbo },
++            osmac::lines::Mode::Strip,
++            0,
++            3
++        );
++    }
++    else {
++        glLineWidth(_lineWidth);
++        glBindVertexArray(_vao);
++        glDrawArrays(GL_LINE_STRIP, 0, 3);
++    }
+     glBindVertexArray(0);
+ 
+     _shaderProgram->deactivate();
+diff --git a/modules/space/rendering/renderabletravelspeed.h b/modules/space/rendering/renderabletravelspeed.h
+index f2652c2..cd87fa6 100644
+--- a/modules/space/rendering/renderabletravelspeed.h
++++ b/modules/space/rendering/renderabletravelspeed.h
+@@ -28,6 +28,7 @@
+ #include <openspace/rendering/renderable.h>
+ 
+ #include <openspace/opengl/uniformcache.h>
++#include <openspace/rendering/osmaclinequads.h>
+ #include <openspace/properties/misc/stringproperty.h>
+ #include <openspace/properties/misc/triggerproperty.h>
+ #include <openspace/properties/scalar/doubleproperty.h>
+@@ -73,6 +74,8 @@ private:
+     double _timeSinceStart = -1.0;
+ 
+     opengl::ProgramObject* _shaderProgram = nullptr;
++    /// osmac (P5): the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+     // The vertex attribute location for position must correlate to layout location in
+     // vertex shader
+     GLuint _vao = 0;
+diff --git a/modules/space/shaders/constellationbounds_fs.glsl b/modules/space/shaders/constellationbounds_fs.glsl
+index c877bb4..dc8fa30 100644
+--- a/modules/space/shaders/constellationbounds_fs.glsl
++++ b/modules/space/shaders/constellationbounds_fs.glsl
+@@ -25,6 +25,12 @@
+ #include "powerscaling/powerscaling_fs.glsl"
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 position;
+ } in_data;
+@@ -40,6 +46,11 @@ Fragment getFragment() {
+ 
+   Fragment frag;
+   frag.color = vec4(color, opacity);
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = pscDepth(in_data.position);
+   return frag;
+ }
+diff --git a/modules/space/shaders/constellationbounds_vs.glsl b/modules/space/shaders/constellationbounds_vs.glsl
+index 139e95f..4531962 100644
+--- a/modules/space/shaders/constellationbounds_vs.glsl
++++ b/modules/space/shaders/constellationbounds_vs.glsl
+@@ -26,6 +26,12 @@
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -37,11 +43,34 @@ uniform mat4 modelTransform;
+ 
+ 
+ void main() {
+-  vec4 pos = vec4(in_position, 0.0);
++  vec3 inPosition = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    inPosition = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  vec4 pos = vec4(inPosition, 0.0);
+   // @TODO (2026-03-19, emmbr) This should be looked over so the pscTransform is not
+   // needed or reimplemented. It currently changes the input pos attribute, which is
+   // confusing
+   vec4 position = pscTransform(pos, modelTransform);
+   out_data.position = pos;
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    vec4 otherPos = vec4(osmacLinePosition(osmacCorner.other), 0.0);
++    const vec4 otherPosition = pscTransform(otherPos, modelTransform);
++    vec4 neighborPos = vec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 0.0);
++    const vec4 neighborPosition = pscTransform(neighborPos, modelTransform);
++    gl_Position = z_normalization(osmacLineExpandClip(
++      viewProjection * position,
++      viewProjection * otherPosition,
++      viewProjection * neighborPosition,
++      osmacCorner
++    ));
++    return;
++  }
++#endif
+   gl_Position = z_normalization(viewProjection * position);
+ }
+diff --git a/modules/space/shaders/constellationlines_fs.glsl b/modules/space/shaders/constellationlines_fs.glsl
+index da270e2..528c7fe 100644
+--- a/modules/space/shaders/constellationlines_fs.glsl
++++ b/modules/space/shaders/constellationlines_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 positionViewSpace;
+   float screenSpaceDepth;
+@@ -40,6 +46,11 @@ Fragment getFragment() {
+ 
+   Fragment frag;
+   frag.color = vec4(color, opacity);
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.screenSpaceDepth;
+   frag.gPosition = in_data.positionViewSpace;
+   frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+diff --git a/modules/space/shaders/constellationlines_vs.glsl b/modules/space/shaders/constellationlines_vs.glsl
+index 26c0d56..cf7b190 100644
+--- a/modules/space/shaders/constellationlines_vs.glsl
++++ b/modules/space/shaders/constellationlines_vs.glsl
+@@ -26,6 +26,12 @@
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -38,7 +44,25 @@ uniform dmat4 projectionTransform;
+ 
+ 
+ void main() {
+-  dvec4 positionViewSpace = modelViewTransform * dvec4(in_position, 1.0);
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
++  dvec4 positionViewSpace = modelViewTransform * dvec4(position, 1.0);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighbor =
++      vec4(modelViewTransform * dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    positionViewSpace =
++      dvec4(osmacLineExpand(vec4(positionViewSpace), other, neighbor, osmacCorner));
++  }
++#endif
+   gl_Position = vec4(z_normalization(vec4(projectionTransform * positionViewSpace)));
+ 
+   out_data.positionViewSpace = vec4(positionViewSpace);
+diff --git a/modules/space/shaders/constellationlines_vs_float.glsl b/modules/space/shaders/constellationlines_vs_float.glsl
+index f59e019..6029a76 100644
+--- a/modules/space/shaders/constellationlines_vs_float.glsl
++++ b/modules/space/shaders/constellationlines_vs_float.glsl
+@@ -34,6 +34,12 @@
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -47,12 +53,40 @@ uniform mat4 projectionTransform;
+ 
+ 
+ void main() {
++  vec3 position = in_position;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++  }
++#endif
+   df64_vec4 posView_df = df64_mat4_mul_vec4(
+     modelViewTransform_hi,
+     modelViewTransform_lo,
+-    vec4(in_position, 1.0)
++    vec4(position, 1.0)
+   );
+   vec4 positionViewSpace = vec4(posView_df.hi + posView_df.lo);
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const df64_vec4 other_df = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      vec4(osmacLinePosition(osmacCorner.other), 1.0)
++    );
++    const df64_vec4 neighbor_df = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      vec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0)
++    );
++    positionViewSpace = osmacLineExpand(
++      positionViewSpace,
++      vec4(other_df.hi + other_df.lo),
++      vec4(neighbor_df.hi + neighbor_df.lo),
++      osmacCorner
++    );
++  }
++#endif
+   gl_Position = vec4(z_normalization(projectionTransform * positionViewSpace));
+ 
+   out_data.positionViewSpace = positionViewSpace;
+diff --git a/modules/space/shaders/keplertrails_fs.glsl b/modules/space/shaders/keplertrails_fs.glsl
+index be7ce62..702e677 100644
+--- a/modules/space/shaders/keplertrails_fs.glsl
++++ b/modules/space/shaders/keplertrails_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   vec4 viewSpacePosition;
+   float viewSpaceDepth;
+@@ -68,6 +74,11 @@ Fragment getFragment() {
+     frag.blend = BlendModeAdditive;
+   }
+   frag.color = vec4(color, fade * opacity);
++#ifdef OSMAC_LINE_QUADS_FS
++  if (osmacLineQuadPhase) {
++    frag.color.a *= osmacLineCoverage();
++  }
++#endif
+   frag.depth = in_data.viewSpaceDepth;
+   frag.gPosition = in_data.viewSpacePosition;
+   frag.gNormal = vec4(1.0, 1.0, 1.0, 0.0);
+diff --git a/modules/space/shaders/keplertrails_vs.glsl b/modules/space/shaders/keplertrails_vs.glsl
+index 8871e02..e3ee141 100644
+--- a/modules/space/shaders/keplertrails_vs.glsl
++++ b/modules/space/shaders/keplertrails_vs.glsl
+@@ -26,6 +26,13 @@
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++// (the double shaders only declare the quads' output; quads use the float shaders)
++
+ layout(location = 0) in vec3 in_position;
+ layout(location = 1) in dvec3 in_orbitData; // 1: timeOffset, 2: epoch, 3: period
+ 
+@@ -67,4 +74,7 @@ void main() {
+   out_data.viewSpacePosition = vec4(modelViewTransform * dvec4(in_position.xyz, 1.0));
+   gl_Position = z_normalization(projectionTransform * out_data.viewSpacePosition);
+   out_data.viewSpaceDepth = gl_Position.w;
++#ifdef OSMAC_LINE_QUADS_VS
++  osmacLineNoQuad();
++#endif
+ }
+diff --git a/modules/space/shaders/keplertrails_vs_float.glsl b/modules/space/shaders/keplertrails_vs_float.glsl
+index a13f29e..fa8916b 100644
+--- a/modules/space/shaders/keplertrails_vs_float.glsl
++++ b/modules/space/shaders/keplertrails_vs_float.glsl
+@@ -27,6 +27,12 @@
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ layout(location = 1) in vec3 in_orbitData; // 1: timeOffset, 2: epoch, 3: period
+ 
+@@ -43,9 +49,23 @@ uniform mat4 projectionTransform;
+ uniform float inGameTime;
+ 
+ void main() {
+-  float timeOffset = in_orbitData.x;
+-  float epoch = in_orbitData.y;
+-  float period = in_orbitData.z;
++  vec3 position = in_position;
++  vec3 orbitData = in_orbitData;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    // The vertex layout: x, y, z (floats), padding, time, epoch, period (doubles)
++    osmacCorner = osmacLineCorner();
++    orbitData = vec3(
++      osmacLineDouble(osmacCorner.vertex, 4),
++      osmacLineDouble(osmacCorner.vertex, 6),
++      osmacLineDouble(osmacCorner.vertex, 8)
++    );
++  }
++#endif
++  float timeOffset = orbitData.x;
++  float epoch = orbitData.y;
++  float period = orbitData.z;
+ 
+   float nrOfRevolutions = (inGameTime - epoch) / period;
+   float frac = float(int(nrOfRevolutions));
+@@ -55,12 +75,47 @@ void main() {
+   }
+ 
+   out_data.offsetPeriods = timeOffset / period;
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    out_data.viewSpacePosition = osmacLineExpand(
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacCorner.vertex),
++        1.0
++      ),
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacCorner.other),
++        1.0
++      ),
++      df64_mat4_mul_vec4(
++        modelViewTransform_hi,
++        modelViewTransform_lo,
++        osmacLinePosition(osmacLineNeighbor(osmacCorner)),
++        1.0
++      ),
++      osmacCorner
++    );
++  }
++  else {
++    osmacLineNoQuad();
++    out_data.viewSpacePosition = df64_mat4_mul_vec4(
++      modelViewTransform_hi,
++      modelViewTransform_lo,
++      position,
++      1.0
++    );
++  }
++#else
+   out_data.viewSpacePosition = df64_mat4_mul_vec4(
+     modelViewTransform_hi,
+     modelViewTransform_lo,
+-    in_position,
++    position,
+     1.0
+   );
++#endif
+   gl_Position = z_normalization(projectionTransform * out_data.viewSpacePosition);
+   out_data.viewSpaceDepth = gl_Position.w;
+ }
+diff --git a/modules/space/shaders/travelspeed_fs.glsl b/modules/space/shaders/travelspeed_fs.glsl
+index f02c750..ff097e9 100644
+--- a/modules/space/shaders/travelspeed_fs.glsl
++++ b/modules/space/shaders/travelspeed_fs.glsl
+@@ -25,6 +25,12 @@
+ #include "fragment.glsl"
+ #include "floatoperations.glsl"
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+    vec4 positionViewSpace;
+    vec4 finalColor;
+@@ -35,6 +41,11 @@ in Data {
+ Fragment getFragment() {
+    Fragment frag;
+    frag.color = in_data.finalColor;
++#ifdef OSMAC_LINE_QUADS_FS
++   if (osmacLineQuadPhase) {
++     frag.color.a *= osmacLineCoverage();
++   }
++#endif
+    frag.depth = in_data.depth;
+    frag.gPosition = in_data.positionViewSpace;
+    frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+diff --git a/modules/space/shaders/travelspeed_vs.glsl b/modules/space/shaders/travelspeed_vs.glsl
+index d4705b4..097b5bb 100644
+--- a/modules/space/shaders/travelspeed_vs.glsl
++++ b/modules/space/shaders/travelspeed_vs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -39,16 +45,34 @@ uniform mat4 projectionTransform;
+ 
+ 
+ void main() {
+-  out_data.positionViewSpace = vec4(modelViewTransform * dvec4(in_position, 1.0));
++  vec3 position = in_position;
++  int vertexId = gl_VertexID;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++    vertexId = osmacCorner.vertex;
++  }
++#endif
++  out_data.positionViewSpace = vec4(modelViewTransform * dvec4(position, 1.0));
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other = vec4(modelViewTransform * dvec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighbor = vec4(modelViewTransform * dvec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    out_data.positionViewSpace =
++      osmacLineExpand(out_data.positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   gl_Position = projectionTransform * out_data.positionViewSpace;
+   out_data.depth = gl_Position.w;
+ 
+   // Makes it linearly fade between vertex 0 and 1
+-  if (gl_VertexID == 0) {
++  if (vertexId == 0) {
+     out_data.finalColor = vec4(0.0, 0.0, 0.0, 0.0);
+   }
+   // Makes sure the line between index 1 and 2 is uniformly colored
+-  else if (gl_VertexID == 1 || gl_VertexID == 2) {
++  else if (vertexId == 1 || vertexId == 2) {
+     out_data.finalColor = vec4(lineColor, opacity);
+   }
+   // should never hit else
+diff --git a/modules/space/shaders/travelspeed_vs_float.glsl b/modules/space/shaders/travelspeed_vs_float.glsl
+index 9b651e8..af39b66 100644
+--- a/modules/space/shaders/travelspeed_vs_float.glsl
++++ b/modules/space/shaders/travelspeed_vs_float.glsl
+@@ -24,6 +24,12 @@
+ 
+ #version __CONTEXT__
+ 
++// osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_VS
++#endif
++#include "osmaclinequads.glsl"
++
+ layout(location = 0) in vec3 in_position;
+ 
+ out Data {
+@@ -39,16 +45,34 @@ uniform mat4 projectionTransform;
+ 
+ 
+ void main() {
+-  out_data.positionViewSpace = vec4(modelViewTransform * vec4(in_position, 1.0));
++  vec3 position = in_position;
++  int vertexId = gl_VertexID;
++#ifdef OSMAC_LINE_QUADS_VS
++  OsmacLineCorner osmacCorner;
++  if (osmacLineQuadPhase) {
++    osmacCorner = osmacLineCorner();
++    position = osmacLinePosition(osmacCorner.vertex);
++    vertexId = osmacCorner.vertex;
++  }
++#endif
++  out_data.positionViewSpace = vec4(modelViewTransform * vec4(position, 1.0));
++#ifdef OSMAC_LINE_QUADS_VS
++  if (osmacLineQuadPhase) {
++    const vec4 other = vec4(modelViewTransform * vec4(osmacLinePosition(osmacCorner.other), 1.0));
++    const vec4 neighbor = vec4(modelViewTransform * vec4(osmacLinePosition(osmacLineNeighbor(osmacCorner)), 1.0));
++    out_data.positionViewSpace =
++      osmacLineExpand(out_data.positionViewSpace, other, neighbor, osmacCorner);
++  }
++#endif
+   gl_Position = projectionTransform * out_data.positionViewSpace;
+   out_data.depth = gl_Position.w;
+ 
+   // Makes it linearly fade between vertex 0 and 1
+-  if (gl_VertexID == 0) {
++  if (vertexId == 0) {
+     out_data.finalColor = vec4(0.0, 0.0, 0.0, 0.0);
+   }
+   // Makes sure the line between index 1 and 2 is uniformly colored
+-  else if (gl_VertexID == 1 || gl_VertexID == 2) {
++  else if (vertexId == 1 || vertexId == 2) {
+     out_data.finalColor = vec4(lineColor, opacity);
+   }
+   // should never hit else
+diff --git a/shaders/osmaclinequads.glsl b/shaders/osmaclinequads.glsl
+new file mode 100644
+index 0000000..233d4e3
+--- /dev/null
++++ b/shaders/osmaclinequads.glsl
+@@ -0,0 +1,331 @@
++/*****************************************************************************************
++ * OpenSpace Mac port, dev (P5): lines drawn as quads of a set angular width.            *
++ *                                                                                       *
++ * This stack's Vulkan driver draws only 1 px lines (lineWidthRange {1, 1}), so          *
++ * glLineWidth does nothing. With OSMAC_LINE_QUADS on (the default; =0 turns it off),    *
++ * callers draw each line segment as two triangles (6 vertices) whose corners the        *
++ * vertex shader builds by reading the caller's own vertex buffer, bound as a shader     *
++ * storage buffer ("vertex pulling"; no geometry shader, which is emulated here).        *
++ *                                                                                       *
++ * The width is an angle: a line w px wide is w * pi / 2048 radians across, which is w   *
++ * pixels in a 2048^2 180-degree fisheye master. The corners are offset in view space,   *
++ * perpendicular to the plane through the eye and the segment, by distance times that    *
++ * half-angle, so the width is the same at any master size, face size and position on a  *
++ * face. The edges have a feather of about one master pixel (or one face pixel, which    *
++ * ever is larger).                                                                      *
++ *                                                                                       *
++ * The C++ side is include/openspace/rendering/osmaclinequads.h.                         *
++ *                                                                                       *
++ * Vertex shader use (OSMAC_LINE_QUADS_VS defined before the include):                   *
++ *   if (osmacLineQuadPhase) {                                                           *
++ *     OsmacLineCorner c = osmacLineCorner();                                            *
++ *     vec4 a = <view position of vertex c.vertex>   (osmacLinePosition(c.vertex), ...)  *
++ *     vec4 b = <view position of vertex c.other>                                        *
++ *     vec4 n = <view position of osmacLineNeighbor(c)> (the join's third point)        *
++ *     a = osmacLineExpand(a, b, n, c);              // the corner, in view space        *
++ *     ... the caller's own per-vertex logic for vertex c.vertex ...                     *
++ *   }                                                                                   *
++ * Fragment shader use (OSMAC_LINE_QUADS_FS): alpha *= osmacLineCoverage().              *
++ ****************************************************************************************/
++
++#ifndef _OSMAC___LINEQUADS___GLSL_
++#define _OSMAC___LINEQUADS___GLSL_
++
++// True while the helper draws quads; false for the caller's own draws (points, say)
++uniform bool osmacLineQuadPhase;
++// Half the line's angular width and the feather, in radians
++uniform float osmacLineHalfWidth;
++uniform float osmacLineFeather;
++// osmac (P5b): > 0 in a flat window: the focal length in framebuffer pixels (P[0][0]
++// x half the viewport's width). Then the half width and the feather are in framebuffer
++// pixels, and a fragment's distance from the line is measured in pixels on the screen.
++// 0 in a fisheye (the dome): the width is an angle, as above
++uniform float osmacLineFlatFocal;
++
++// The screen distance (in framebuffer pixels) of view position p from the image of the
++// plane through the eye with normal n: on the image plane z = -1, the point p / -p.z and
++// the line n.xy . q = n.z, so the distance is |n . p| / (-p.z |n.xy|), times the focal
++// length
++float osmacLineFlatDistance(vec3 n, vec3 p) {
++  return osmacLineFlatFocal * abs(dot(n, p)) / (max(-p.z, 1e-30) * max(length(n.xy), 1e-6));
++}
++
++#ifdef OSMAC_LINE_QUADS_VS
++
++layout (std430, binding = 6) readonly buffer OsmacLineVertexData {
++  float osmacLineVertexFloats[];
++};
++layout (std430, binding = 7) readonly buffer OsmacLineIndexData {
++  uint osmacLineIndices[];
++};
++
++// Floats per vertex in the vertex buffer, and the float offset of the position
++uniform int osmacLineStride;
++uniform int osmacLineOffset;
++// 0: strip, 1: separate lines, 2: loop (a strip with a closing segment)
++uniform int osmacLineMode;
++uniform bool osmacLineUseIndices;
++// True if the positions are doubles (three, from the offset), as RenderableGrid keeps them
++uniform bool osmacLineDoublePositions;
++// For loops: the elements of the first and last vertex (the closing segment's ends)
++uniform int osmacLineLoopFirst;
++uniform int osmacLineLoopLast;
++// For strips: the elements of the strip's first and last vertex (for the joins); -1 when
++// not known (multi-draws), and the ends are then not joined
++uniform int osmacLineStripFirst;
++uniform int osmacLineStripLast;
++
++// The segment's plane normal (the plane through the eye and the segment), the same at
++// every corner, and the corner's view-space position: the fragment shader takes the true
++// angle of each fragment from the line from them
++// Not `flat`: the normal is the same at every corner anyway, and a flat output costs
++// about 7 ms on the tour on this stack (KosmicKrisp under Zink), apparently for its
++// provoking-vertex handling (measured 22 Nov 2026)
++out vec3 osmacLineNormal;
++out vec3 osmacLineViewPosition;
++
++// For the caller's own draws (points): the outputs set to something harmless
++void osmacLineNoQuad() {
++  osmacLineNormal = vec3(0.0);
++  osmacLineViewPosition = vec3(0.0, 0.0, -1.0);
++}
++
++struct OsmacLineCorner {
++  // The vertex this corner sits at, and the segment's other vertex
++  int vertex;
++  int other;
++  // -1 or +1: which side of the line
++  float side;
++  // True if this corner is at the segment's second end
++  bool atEnd;
++  // The vertex beyond this corner's vertex in a strip or loop (the next segment's other
++  // end), or -1 if there is none: the corner is then mitred to that segment's
++  int neighbor;
++};
++
++// The neighbour if there is one, else the corner's own vertex (for callers that always
++// compute a third position)
++int osmacLineNeighbor(OsmacLineCorner c) {
++  return c.neighbor >= 0 ? c.neighbor : c.vertex;
++}
++
++int osmacLineVertexOf(int element) {
++  return osmacLineUseIndices ? int(osmacLineIndices[element]) : element;
++}
++
++// The helper draws 6 vertices per segment, numbered from 6 * (the segment's first
++// element), so gl_VertexID / 6 is the segment's first element (strips, loops) or the
++// segment's number (lines)
++OsmacLineCorner osmacLineCorner() {
++  const int seg = gl_VertexID / 6;
++  const int corner = gl_VertexID % 6;
++  // Two triangles: (s0 -) (s1 -) (s0 +), (s0 +) (s1 -) (s1 +)
++  const bool atEnd = (corner == 1 || corner == 4 || corner == 5);
++  const float side = (corner == 2 || corner == 3 || corner == 5) ? 1.0 : -1.0;
++
++  int e0 = seg;
++  int e1 = seg + 1;
++  if (osmacLineMode == 1) {
++    e0 = 2 * seg;
++    e1 = 2 * seg + 1;
++  }
++  else if (osmacLineMode == 2 && seg == osmacLineLoopLast) {
++    e1 = osmacLineLoopFirst;
++  }
++  const int v0 = osmacLineVertexOf(e0);
++  const int v1 = osmacLineVertexOf(e1);
++
++  // The element beyond this corner's end, in a loop or in a strip of known extent
++  int en = -1;
++  if (osmacLineMode == 2) {
++    if (atEnd) {
++      en = (e1 == osmacLineLoopLast) ? osmacLineLoopFirst : e1 + 1;
++    }
++    else {
++      en = (e0 == osmacLineLoopFirst) ? osmacLineLoopLast : e0 - 1;
++    }
++  }
++  else if (osmacLineMode == 0 && osmacLineStripLast >= 0) {
++    en = atEnd ? e1 + 1 : e0 - 1;
++    if (en < osmacLineStripFirst || en > osmacLineStripLast) {
++      en = -1;
++    }
++  }
++
++  OsmacLineCorner c;
++  c.vertex = atEnd ? v1 : v0;
++  c.other = atEnd ? v0 : v1;
++  c.side = side;
++  c.atEnd = atEnd;
++  c.neighbor = (en >= 0) ? osmacLineVertexOf(en) : -1;
++  return c;
++}
++
++float osmacLineFloat(int vertex, int floatOffset) {
++  return osmacLineVertexFloats[vertex * osmacLineStride + floatOffset];
++}
++
++float osmacLineDouble(int vertex, int floatOffset);
++
++vec3 osmacLinePosition(int vertex) {
++  if (osmacLineDoublePositions) {
++    return vec3(
++      osmacLineDouble(vertex, osmacLineOffset),
++      osmacLineDouble(vertex, osmacLineOffset + 2),
++      osmacLineDouble(vertex, osmacLineOffset + 4)
++    );
++  }
++  const int i = vertex * osmacLineStride + osmacLineOffset;
++  return vec3(
++    osmacLineVertexFloats[i], osmacLineVertexFloats[i + 1], osmacLineVertexFloats[i + 2]
++  );
++}
++
++// A double (two 32-bit words, little endian) at the given float offset of a vertex, as a
++// float, rounded to nearest, as the driver converts GL_DOUBLE vertex attributes. For
++// buffers that keep doubles where the shader wants floats (no GPU doubles on this stack)
++float osmacLineDouble(int vertex, int floatOffset) {
++  const int i = vertex * osmacLineStride + floatOffset;
++  const uint lo = floatBitsToUint(osmacLineVertexFloats[i]);
++  const uint hi = floatBitsToUint(osmacLineVertexFloats[i + 1]);
++  const uint sign = hi & 0x80000000u;
++  const int e = int((hi >> 20) & 0x7FFu) - 1023 + 127;
++  if (e <= 0) {
++    return uintBitsToFloat(sign);  // zero (and denormals, as zero)
++  }
++  if (e >= 255) {
++    return uintBitsToFloat(sign | 0x7F800000u);
++  }
++  // 20 mantissa bits from hi, 3 from lo; round on the remaining 29 bits of lo
++  uint bits = (uint(e) << 23) | ((hi & 0xFFFFFu) << 3) | (lo >> 29);
++  const uint rest = lo & 0x1FFFFFFFu;
++  if (rest > 0x10000000u || (rest == 0x10000000u && (bits & 1u) == 1u)) {
++    bits += 1u;
++  }
++  return uintBitsToFloat(sign | bits);
++}
++
++// The corner's view-space position: the caller's view position of c.vertex (a) moved
++// sideways, perpendicular to the plane through the eye and the segment, by the line's
++// half width plus the feather, as an angle seen from the eye. b is the view position of
++// c.other. Also sets the across coordinate the fragment shader uses
++// The plane normal of the segment from s to e (the plane through the eye and both),
++// or 0 for a segment of no length or seen end on
++vec3 osmacLinePlaneNormal(vec3 s, vec3 e) {
++  const vec3 d = e - s;
++  const float ld = length(d);
++  const float ls = length(s);
++  if (ld <= 0.0 || ls <= 0.0) {
++    return vec3(0.0);
++  }
++  const vec3 n = cross(d / ld, s / ls);
++  const float ln = length(n);
++  return (ln < 1e-7) ? vec3(0.0) : n / ln;
++}
++
++vec4 osmacLineExpand(vec4 a, vec4 b, vec4 nb, OsmacLineCorner c) {
++  const float extent = osmacLineHalfWidth + osmacLineFeather;
++  osmacLineNoQuad();
++
++  // The same plane normal for both ends: from the segment's start to its end
++  const vec3 n = c.atEnd ? osmacLinePlaneNormal(b.xyz, a.xyz) :
++                           osmacLinePlaneNormal(a.xyz, b.xyz);
++  if (n == vec3(0.0)) {
++    // A zero-length segment, or one seen end on: no quad
++    return a;
++  }
++  osmacLineNormal = n;
++
++  // A join: the neighbouring segment's normal, in the same direction of travel. The
++  // corner moves along the bisector of the two normals, by 1 / cos(half the turn), so
++  // both segments' quads meet on the same edge (no gap, no overlap). Turns sharper than
++  // about 90 degrees keep a plain (butt) end instead: their mitres would stick out as
++  // spikes (small moons' orbits seen almost edge on)
++  vec3 offset = n;
++  if (c.neighbor >= 0) {
++    const vec3 n2 = c.atEnd ? osmacLinePlaneNormal(a.xyz, nb.xyz) :
++                              osmacLinePlaneNormal(nb.xyz, a.xyz);
++    const vec3 m = n + n2;
++    if (n2 != vec3(0.0) && dot(m, m) > 1e-6) {
++      const vec3 mn = normalize(m);
++      const float k = dot(mn, n);
++      if (k > 0.7) {
++        offset = mn / k;
++      }
++    }
++  }
++
++  // The corner, offset by distance x extent (tan(extent) ~ extent at these widths). The
++  // quad's width varies linearly between its ends while the distance does not, but it is
++  // never narrower than the line (the distance along a segment is convex): the fragment
++  // shader cuts the line out by its true angle
++  // In a flat window (osmacLineFlatFocal > 0) the extent is in pixels. Moving a by d
++  // along n moves its image f d / (-a.z |n.xy|) pixels from the line, so d = px (-a.z)
++  // |n.xy| / f. That is linear in a.z, so a corner behind the eye still interpolates to
++  // the right width at the near plane. A quarter more, for the first-order step; the
++  // fragment shader cuts the line out exactly
++  const float dist = osmacLineFlatFocal > 0.0 ?
++    -a.z * max(length(n.xy), 1e-6) * 1.25 / osmacLineFlatFocal :
++    length(a.xyz);
++  const vec3 corner = a.xyz + offset * (c.side * dist * extent);
++  osmacLineViewPosition = corner;
++  return vec4(corner, a.w);
++}
++
++// As osmacLineExpand, for callers that have only clip-space positions. The camera's
++// projection (set by the helper) is a perspective one: clip.w = -view.z, and clip.x and
++// clip.y depend only on view x, y and z. So view space comes back from clip x, y and w
++// alone. (Through the inverse projection, as at first, the depth row loses all precision
++// for points light years away, and the constellation boundaries came out as huge quads.)
++uniform mat4 osmacLineProjection;
++
++vec4 osmacLineClipToView(vec4 clip) {
++  const mat4 P = osmacLineProjection;
++  const float z = -clip.w;
++  return vec4(
++    (clip.x - P[2][0] * z) / P[0][0],
++    (clip.y - P[2][1] * z) / P[1][1],
++    z,
++    1.0
++  );
++}
++
++vec4 osmacLineExpandClip(vec4 clipA, vec4 clipB, vec4 clipN, OsmacLineCorner c) {
++  const vec4 a = osmacLineClipToView(clipA);
++  const vec4 b = osmacLineClipToView(clipB);
++  const vec4 nb = osmacLineClipToView(clipN);
++  const vec4 e = osmacLineExpand(a, b, nb, c);
++  // Back to clip space: x, y and w from the projection; z moved with the corner's depth
++  // like the stock vertex (z = P22 z + P32, from the vertex's own clip z)
++  const mat4 P = osmacLineProjection;
++  return vec4(
++    P[0][0] * e.x + P[2][0] * e.z,
++    P[1][1] * e.y + P[2][1] * e.z,
++    clipA.z + P[2][2] * (e.z - a.z),
++    -e.z
++  );
++}
++
++#endif // OSMAC_LINE_QUADS_VS
++
++#ifdef OSMAC_LINE_QUADS_FS
++
++in vec3 osmacLineNormal;
++in vec3 osmacLineViewPosition;
++
++// 1 inside the line, 0 outside, a linear ramp one feather wide centred on the edge, so
++// the full width at half maximum is the line's width. The angle of the fragment from the
++// line is the angle of its view direction from the segment's plane: the sine of that angle
++// is dot(n, p) / |p|, and at these widths (milliradians) the sine is the angle to about
++// one part in 10^5. (normalize and asin per fragment cost several ms here.)
++float osmacLineCoverage() {
++  const vec3 p = osmacLineViewPosition;
++  const float a = osmacLineFlatFocal > 0.0 ?
++    osmacLineFlatDistance(osmacLineNormal, p) :
++    abs(dot(osmacLineNormal, p)) * inversesqrt(dot(p, p));
++  return clamp((osmacLineHalfWidth - a) / osmacLineFeather + 0.5, 0.0, 1.0);
++}
++
++#endif // OSMAC_LINE_QUADS_FS
++
++#endif // _OSMAC___LINEQUADS___GLSL_
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1e7a63d..a08bdf2 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -26,6 +26,7 @@ include(${PROJECT_SOURCE_DIR}/support/cmake/set_openspace_compile_settings.cmake
+ 
+ set(OPENSPACE_SHADERS
+   ${PROJECT_SOURCE_DIR}/shaders/blending.glsl
++  ${PROJECT_SOURCE_DIR}/shaders/osmaclinequads.glsl
+   ${PROJECT_SOURCE_DIR}/shaders/core/screenspace_fs.glsl
+   ${PROJECT_SOURCE_DIR}/shaders/core/screenspace_vs.glsl
+   ${PROJECT_SOURCE_DIR}/shaders/core/xyzuvrgba_fs.glsl
+@@ -297,6 +298,7 @@ target_sources(
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/loadingscreen.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/luaconsole.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/helper.h
++    ${PROJECT_SOURCE_DIR}/include/openspace/rendering/osmaclinequads.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/labelscomponent.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/raycasterlistener.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/rendering/raycastermanager.h
+@@ -607,6 +609,7 @@ target_sources(
+     rendering/deferredcastermanager.cpp
+     rendering/fadeable.cpp
+     rendering/helper.cpp
++    rendering/osmaclinequads.cpp
+     rendering/labelscomponent.cpp
+     rendering/loadingscreen.cpp
+     rendering/luaconsole.cpp
+diff --git a/src/rendering/osmaclinequads.cpp b/src/rendering/osmaclinequads.cpp
+new file mode 100644
+index 0000000..b8fdde6
+--- /dev/null
++++ b/src/rendering/osmaclinequads.cpp
+@@ -0,0 +1,329 @@
++// osmac (P5): lines drawn as quads of a set angular width. See osmaclinequads.h and
++// shaders/osmaclinequads.glsl.
++
++#include <openspace/rendering/osmaclinequads.h>
++
++#include <openspace/engine/globals.h>
++#include <openspace/engine/windowdelegate.h>
++#include <openspace/opengl/openglstatecache.h>
++#include <openspace/opengl/programobject.h>
++#include <openspace/rendering/renderengine.h>
++#include <openspace/logging/logmanager.h>
++#include <format>
++#include <chrono>
++#include <map>
++#include <string>
++#include <glm/gtc/constants.hpp>
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++namespace openspace::osmac::lines {
++
++namespace {
++    // Shader storage binding points; keep in sync with osmaclinequads.glsl (the port's
++    // Gaia shaders use 0 and 1)
++    constexpr GLuint VertexBinding = 6;
++    constexpr GLuint IndexBinding = 7;
++
++    float MasterRadiansPerPixel = 0.f;
++    long long SegmentCount = 0;
++
++    // Once a second: the segments and draws the helper drew ("[lines]" in the log, at debug
++    // level since P5b: Info messages show on screen, and these looked like endless loading)
++    long long StatSegments = 0;
++    long long StatDraws = 0;
++    std::map<std::string, long long> StatByProgram;
++    void countDraw(const Uniforms& u, long long segments) {
++        StatByProgram[u.program ? u.program->name() : "?"] += segments;
++        using Clock = std::chrono::steady_clock;
++        static Clock::time_point last = Clock::now();
++        StatSegments += segments;
++        StatDraws++;
++        const Clock::time_point now = Clock::now();
++        const double dt = std::chrono::duration<double>(now - last).count();
++        if (dt >= 1.0) {
++            LDEBUGC(
++                "OsmacLines",
++                std::format(
++                    "[lines] segments_per_s={:.0f} draws_per_s={:.0f}",
++                    StatSegments / dt, StatDraws / dt
++                )
++            );
++            std::string by;
++            for (const auto& [name, n] : StatByProgram) {
++                by += std::format(" {}={:.0f}", name, n / dt);
++            }
++            LDEBUGC("OsmacLines", std::format("[lines] by_program{}", by));
++            StatByProgram.clear();
++            StatSegments = 0;
++            StatDraws = 0;
++            last = now;
++        }
++    }
++
++    GLuint emptyVao() {
++        static GLuint vao = 0;
++        if (vao == 0) {
++            glCreateVertexArrays(1, &vao);
++        }
++        return vao;
++    }
++
++    void bindSource(const Uniforms& u, const Source& src, Mode mode) {
++        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, VertexBinding, src.vbo);
++        // Without indices the shader does not read binding 7, but it declares it; keep a
++        // valid buffer there
++        glBindBufferBase(
++            GL_SHADER_STORAGE_BUFFER,
++            IndexBinding,
++            src.ibo != 0 ? src.ibo : src.vbo
++        );
++        glUniform1i(u.stride, src.strideFloats);
++        glUniform1i(u.offset, src.offsetFloats);
++        glUniform1i(u.mode, static_cast<int>(mode));
++        glUniform1i(u.useIndices, src.ibo != 0 ? 1 : 0);
++        glUniform1i(u.doublePositions, src.doublePositions ? 1 : 0);
++        glUniform1i(u.quadPhase, 1);
++    }
++
++    // The quads have no fixed winding (it depends on the side the eye sees them from)
++    struct NoCull {
++        GLboolean wasOn = glIsEnabled(GL_CULL_FACE);
++        NoCull() { if (wasOn) { glDisable(GL_CULL_FACE); } }
++        ~NoCull() { if (wasOn) { glEnable(GL_CULL_FACE); } }
++    };
++} // namespace
++
++bool enabled() {
++    // On unless OSMAC_LINE_QUADS=0 (stock 1 px lines everywhere)
++    static const bool on = []() {
++        const char* v = std::getenv("OSMAC_LINE_QUADS");
++        return !(v && std::strcmp(v, "0") == 0);
++    }();
++    return on;
++}
++
++void setMasterRadiansPerPixel(float radians) {
++    MasterRadiansPerPixel = radians;
++}
++
++float masterRadiansPerPixel() {
++    return MasterRadiansPerPixel;
++}
++
++bool worthQuads(double radius, double distance) {
++    if (!enabled()) {
++        return false;
++    }
++    if (radius <= 0.0 || distance <= radius) {
++        return true;
++    }
++    const double pixel = MasterRadiansPerPixel > 0.f ?
++        static_cast<double>(MasterRadiansPerPixel) :
++        static_cast<double>(widthRadians(1.f));
++    return 2.0 * radius / distance >= 2.0 * pixel;
++}
++
++float widthRadians(float widthPx) {
++    return widthPx * glm::pi<float>() / 2048.f;
++}
++
++long long takeSegmentCount() {
++    const long long n = SegmentCount;
++    SegmentCount = 0;
++    return n;
++}
++
++void updateUniformLocations(const opengl::ProgramObject& program, Uniforms& u) {
++    // glGetUniformLocation directly: a uniform the shader does not use is -1, without
++    // the ProgramObject's warning (glUniform* ignores -1)
++    const GLuint id = static_cast<GLuint>(program);
++    u.quadPhase = glGetUniformLocation(id, "osmacLineQuadPhase");
++    u.halfWidth = glGetUniformLocation(id, "osmacLineHalfWidth");
++    u.feather = glGetUniformLocation(id, "osmacLineFeather");
++    u.stride = glGetUniformLocation(id, "osmacLineStride");
++    u.offset = glGetUniformLocation(id, "osmacLineOffset");
++    u.mode = glGetUniformLocation(id, "osmacLineMode");
++    u.useIndices = glGetUniformLocation(id, "osmacLineUseIndices");
++    u.loopFirst = glGetUniformLocation(id, "osmacLineLoopFirst");
++    u.loopLast = glGetUniformLocation(id, "osmacLineLoopLast");
++    u.stripFirst = glGetUniformLocation(id, "osmacLineStripFirst");
++    u.stripLast = glGetUniformLocation(id, "osmacLineStripLast");
++    u.doublePositions = glGetUniformLocation(id, "osmacLineDoublePositions");
++    // Only in shaders that use osmacLineExpandClip
++    u.projection = glGetUniformLocation(id, "osmacLineProjection");
++    u.flatFocal = glGetUniformLocation(id, "osmacLineFlatFocal");
++    u.program = &program;
++}
++
++void setWidth(const Uniforms& u, float widthPx, const glm::mat4& projection) {
++    // osmac (P5b): widths are capped at 64 px. The Scene menu's sliders stop at 16
++    // or so, but their number boxes take any value, and one stray value (Dave, 22 Nov:
++    // 3e11 on the constellation lines) covered the whole picture in white. Stock relies
++    // on the driver's own cap (glLineWidth's range)
++    constexpr float MaxWidthPx = 64.f;
++    widthPx = std::clamp(widthPx, 0.f, MaxWidthPx);
++    // One pixel's angle at the view's centre: the view is 2 / P[0][0] wide (tangent
++    // space) over the viewport's width in pixels
++    // The current viewport, from GL itself: OpenSpace's state cache can be stale here
++    // (at 4096², constellation lines came out several times too wide through it)
++    std::array<GLint, 4> vp;
++    glGetIntegerv(GL_VIEWPORT, vp.data());
++    const float p00 = std::abs(projection[0][0]);
++    const float facePixel = (p00 > 0.f && vp[2] > 0) ?
++        2.f / (p00 * static_cast<float>(vp[2])) :
++        0.f;
++    // OSMAC_LINE_FEATHER: the feather in pixels (the larger of a master and a face pixel
++    // at the view's centre), default 1
++    static const float FeatherPixels = []() {
++        const char* v = std::getenv("OSMAC_LINE_FEATHER");
++        return v ? std::max(0.1f, static_cast<float>(std::atof(v))) : 1.f;
++    }();
++    // osmac (P5b): in a flat (non-fisheye) window the width is in the window's
++    // pixels times its backing factor (framebuffer pixels per window pixel), as stock
++    // glLineWidth means it on Windows; the shader measures the distance from the line in
++    // framebuffer pixels (the focal length, P[0][0] x half the viewport's width). On the
++    // dome (a fisheye window) the width stays an angle, as below.
++    // OSMAC_LINE_FLAT_ANGLE=1 keeps the angle in flat windows too (P5's behaviour)
++    static const bool FlatAngle = []() {
++        const char* v = std::getenv("OSMAC_LINE_FLAT_ANGLE");
++        return v && std::strcmp(v, "1") == 0;
++    }();
++    if (!FlatAngle && !global::windowDelegate->isFisheyeRendering() && p00 > 0.f &&
++        vp[2] > 0)
++    {
++        const float scale = std::max(global::windowDelegate->dpiScaling().x, 1.f);
++        glUniform1f(u.flatFocal, 0.5f * p00 * static_cast<float>(vp[2]));
++        glUniform1f(u.halfWidth, 0.5f * widthPx * scale);
++        glUniform1f(u.feather, FeatherPixels);
++        if (u.projection != -1) {
++            glUniformMatrix4fv(u.projection, 1, GL_FALSE, &projection[0][0]);
++        }
++        return;
++    }
++    glUniform1f(u.flatFocal, 0.f);
++    float feather = FeatherPixels * std::max(MasterRadiansPerPixel, facePixel);
++    if (feather <= 0.f) {
++        feather = widthRadians(1.f);
++    }
++    // In a fisheye, the master is resampled from the cube faces, which blurs a line by
++    // about a face pixel; a line only a few master pixels wide comes out wider. Its drawn
++    // width w is narrowed to sqrt(w^2 - k^2) (but never below half), k being that blur in
++    // master pixels: OSMAC_LINE_BLUR (default 1.2) x a face pixel / a master pixel. So the
++    // width measured on the dome (full width at half maximum) is the configured one
++    static const float BlurPixels = []() {
++        const char* v = std::getenv("OSMAC_LINE_BLUR");
++        return v ? std::max(0.f, static_cast<float>(std::atof(v))) : 1.2f;
++    }();
++    float width = widthRadians(widthPx);
++    if (MasterRadiansPerPixel > 0.f && facePixel > 0.f) {
++        const float w = width / MasterRadiansPerPixel;
++        const float k = BlurPixels * facePixel / MasterRadiansPerPixel;
++        width = std::sqrt(std::max(w * w - k * k, 0.25f * w * w)) * MasterRadiansPerPixel;
++    }
++    glUniform1f(u.halfWidth, 0.5f * width);
++    glUniform1f(u.feather, feather);
++    if (u.projection != -1) {
++        glUniformMatrix4fv(u.projection, 1, GL_FALSE, &projection[0][0]);
++    }
++}
++
++void setQuadPhase(const Uniforms& u, bool on) {
++    glUniform1i(u.quadPhase, on ? 1 : 0);
++}
++
++void draw(const Uniforms& u, const Source& src, Mode mode, GLint first, GLsizei count) {
++    GLint firstVertex = 0;
++    GLsizei segments = 0;
++    switch (mode) {
++        case Mode::Strip:
++            firstVertex = 6 * first;
++            segments = std::max(0, count - 1);
++            break;
++        case Mode::Lines:
++            // Segment k joins elements 2k and 2k + 1, counted from 0; `first` is even
++            // in every caller
++            firstVertex = 6 * (first / 2);
++            segments = count / 2;
++            break;
++        case Mode::Loop:
++            firstVertex = 6 * first;
++            segments = count >= 2 ? count : 0;
++            break;
++    }
++    if (segments <= 0) {
++        return;
++    }
++    const NoCull noCull;
++    glBindVertexArray(emptyVao());
++    bindSource(u, src, mode);
++    if (mode == Mode::Loop) {
++        glUniform1i(u.loopFirst, first);
++        glUniform1i(u.loopLast, first + count - 1);
++    }
++    else {
++        glUniform1i(u.loopLast, -1);
++    }
++    // A strip's ends, for the joins between its segments
++    glUniform1i(u.stripFirst, first);
++    glUniform1i(u.stripLast, mode == Mode::Strip ? first + count - 1 : -1);
++    glDrawArrays(GL_TRIANGLES, firstVertex, 6 * segments);
++    glUniform1i(u.quadPhase, 0);
++    SegmentCount += segments;
++    countDraw(u, segments);
++}
++
++bool drawPrimitive(const Uniforms& u, const Source& src, GLenum primitive, GLint first,
++                   GLsizei count)
++{
++    switch (primitive) {
++        case GL_LINES:      draw(u, src, Mode::Lines, first, count); return true;
++        case GL_LINE_STRIP: draw(u, src, Mode::Strip, first, count); return true;
++        case GL_LINE_LOOP:  draw(u, src, Mode::Loop, first, count);  return true;
++        default:            return false;
++    }
++}
++
++void multiDrawStrips(const Uniforms& u, const Source& src, const GLint* firsts,
++                     const GLsizei* counts, GLsizei n)
++{
++    if (n <= 0) {
++        return;
++    }
++    static std::vector<GLint> f;
++    static std::vector<GLsizei> c;
++    f.resize(n);
++    c.resize(n);
++    GLsizei m = 0;
++    for (GLsizei i = 0; i < n; i++) {
++        if (counts[i] < 2) {
++            continue;
++        }
++        f[m] = 6 * firsts[i];
++        c[m] = 6 * (counts[i] - 1);
++        SegmentCount += counts[i] - 1;
++        m++;
++    }
++    if (m == 0) {
++        return;
++    }
++    const NoCull noCull;
++    glBindVertexArray(emptyVao());
++    bindSource(u, src, Mode::Strip);
++    glUniform1i(u.loopLast, -1);
++    // Many strips in one call: their ends are not known in the shader, so no joins
++    glUniform1i(u.stripLast, -1);
++    glMultiDrawArrays(GL_TRIANGLES, f.data(), c.data(), m);
++    glUniform1i(u.quadPhase, 0);
++    long long segs = 0;
++    for (GLsizei i = 0; i < m; i++) {
++        segs += c[i] / 6;
++    }
++    countDraw(u, segs);
++}
++
++} // namespace openspace::osmac::lines
+diff --git a/src/rendering/renderengine.cpp b/src/rendering/renderengine.cpp
+index f485f92..eb665cf 100644
+--- a/src/rendering/renderengine.cpp
++++ b/src/rendering/renderengine.cpp
+@@ -24,6 +24,8 @@
+ 
+ #include <openspace/rendering/renderengine.h>
+ 
++#include <openspace/rendering/osmaclinequads.h>
++
+ #include <openspace/openspace.h>
+ #include <openspace/camera/camera.h>
+ #include <openspace/engine/configuration.h>
+@@ -1165,6 +1167,8 @@ std::unique_ptr<opengl::ProgramObject> RenderEngine::buildRenderProgram(
+                                                                           Dictionary data)
+ {
+     Dictionary dict = std::move(data);
++    // osmac (P5): lets shaders test #if #{osmacLineQuads}
++    dict.setValue("osmacLineQuads", osmac::lines::enabled());
+ 
+     // Set path to the current renderer's main fragment shader
+     dict.setValue("rendererData", _rendererData);
+@@ -1198,6 +1202,8 @@ std::unique_ptr<opengl::ProgramObject> RenderEngine::buildRenderProgram(
+                                                                           Dictionary data)
+ {
+     Dictionary dict = std::move(data);
++    // osmac (P5): lets shaders test #if #{osmacLineQuads}
++    dict.setValue("osmacLineQuads", osmac::lines::enabled());
+     dict.setValue("rendererData", _rendererData);
+ 
+     // Parameterize the main fragment shader program with specific contents. `fsPath`
+-- 
+2.54.0 (Apple Git-157)
+

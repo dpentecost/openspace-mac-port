@@ -1,0 +1,29 @@
+-- OpenSpace for macOS (unofficial port): the app bundle's settings, read after openspace.cfg.
+-- Installed by packaging/make-bundle.sh into Contents/Resources/OpenSpace/. The bundle is
+-- read-only (it is signed): everything OpenSpace writes goes to the user's folder,
+-- ~/Library/Application Support/OpenSpace/ (P6 step 4; its README.txt lists the folders).
+-- The port's environment overrides still win, so measured runs can point the app at the
+-- frozen tile cache's clone and a per-run sync folder (scripts/session.sh).
+local userData = (os.getenv("HOME") or "/tmp") .. "/Library/Application Support/OpenSpace"
+
+Paths.USER = os.getenv("OPENSPACE_USER") or (userData .. "/user")
+Paths.SYNC = os.getenv("OSMAC_SYNC") or os.getenv("OPENSPACE_SYNC") or (userData .. "/sync")
+Paths.SYNC_DYNAMIC = "${SYNC}/dynamically_downloaded"
+Paths.CACHE = userData .. "/cache"
+Paths.LOGS = userData .. "/logs"
+Paths.TEMPORARY = userData .. "/temp"
+Paths.DOCUMENTATION = userData .. "/documentation"
+Paths.GLOBEBROWSING = os.getenv("OPENSPACE_GLOBEBROWSING") or (userData .. "/globebrowsing")
+Logging.LogDir = "${LOGS}"
+ScriptLog = "${LOGS}/ScriptLog.txt"
+
+ModuleConfigurations.GlobeBrowsing.MRFCacheEnabled = true
+ModuleConfigurations.GlobeBrowsing.MRFCacheLocation = os.getenv("OSMAC_MRF_CACHE") or (userData .. "/mrf-cache")
+ModuleConfigurations.Sync.SynchronizationRoot = "${SYNC}"
+
+-- No version check against the OpenSpace project's server
+VersionCheckUrl = ""
+-- OpenGL's debug callback only on request (OSMAC_GL_DEBUG=1); it costs time per call
+OpenGLDebugContext.Activate = (os.getenv("OSMAC_GL_DEBUG") == "1")
+-- OSMAC_CEF_DEBUG=1: Chromium's remote debugging for the embedded browser (localhost:8088)
+ModuleConfigurations.WebBrowser.EnableRemoteDebugging = (os.getenv("OSMAC_CEF_DEBUG") == "1")

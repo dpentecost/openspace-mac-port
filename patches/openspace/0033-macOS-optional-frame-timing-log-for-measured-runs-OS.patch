@@ -1,0 +1,180 @@
+From da5b6bcc01760cb74c3a96195d9e8810f4757afb Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 17:38:33 -0500
+Subject: [PATCH 33/33] macOS: optional frame timing log for measured runs
+ (OSMAC_FRAME_LOG)
+
+OSMAC_FRAME_LOG=<file>: per frame, the frame interval ("F,<unix s>,<ms>", swap to swap)
+and the GPU time from a pair of timestamp queries read four frames later ("G,<unix s>,
+<ms>"), and once a second a "[spike] fps=..." summary line in the log. The port's
+measuring tools (session.sh, frames.py, parse.py) read both. Unset, nothing is created,
+queried or written: one test per frame.
+
+Replaces the port's dev patches os/0001 (frame timing, always on), os/0003 (the per-frame
+log) and os/0006 (OSMAC_SPIKE_TIMING=0), so that the shipped binary is the binary that
+is timed. The "[spike]" tag is kept because the tools match it.
+
+Upstream would:
+- use OpenSpace's own performance measurement, or Tracy, instead.
+---
+ apps/OpenSpace/main.cpp | 126 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 126 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index aed00f4..1d1c021 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -62,7 +62,9 @@
+ #include <sgct/user.h>
+ #include <sgct/window.h>
+ #include <stb_image.h>
++#include <chrono>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <format>
+ #include <iostream>
+@@ -510,9 +512,132 @@ void mainInitFunc(GLFWwindow*) {
+ 
+ 
+ 
++// osmac: frame timing for measured runs, off unless OSMAC_FRAME_LOG names a file. Then,
++// per frame, "F,<unix s>,<frame interval ms>" (taken at the start of each frame, swap to
++// swap) and "G,<unix s>,<GPU ms>" lines go to that file; the GPU time comes from a pair of
++// glQueryCounter(GL_TIMESTAMP) queries (start of preSync to end of postDraw), read back
++// four frames later so that it never stalls. Once a second a "[spike] fps=..." summary
++// line goes to the log (the port's tools read the "[spike]" tag). Unset, nothing is made,
++// queried or written: one test per frame.
++namespace frametiming {
++    constexpr int Slots = 4;
++    struct Timing {
++        bool initialized = false;
++        GLuint qStart[Slots] = {};
++        GLuint qEnd[Slots] = {};
++        bool pending[Slots] = {};
++        int slot = 0;
++        double prevFrame = 0.0;
++        double windowStart = 0.0;
++        int frames = 0;
++        double sumDt = 0.0;
++        double worstDt = 0.0;
++        int gpuFrames = 0;
++        double sumGpu = 0.0;
++        double worstGpu = 0.0;
++        std::FILE* frameLog = nullptr;
++    };
++    Timing T;
++
++    const char* logPath() {
++        static const char* Path = [] {
++            const char* f = std::getenv("OSMAC_FRAME_LOG");
++            return (f && *f) ? f : nullptr;
++        }();
++        return Path;
++    }
++
++    double unixNow() {
++        using namespace std::chrono;
++        return duration<double>(system_clock::now().time_since_epoch()).count();
++    }
++
++    void frameStart() {
++        if (!logPath()) {
++            return;
++        }
++        const double now = glfwGetTime();
++        if (!T.initialized) {
++            T.initialized = true;
++            glGenQueries(Slots, T.qStart);
++            glGenQueries(Slots, T.qEnd);
++            T.prevFrame = now;
++            T.windowStart = now;
++            T.frameLog = std::fopen(logPath(), "w");
++            LINFOC("FrameTiming", std::format(
++                "[spike] per-frame log {} {}", logPath(), T.frameLog ? "open" : "FAILED"
++            ));
++        }
++        else {
++            const double dt = now - T.prevFrame;
++            T.prevFrame = now;
++            T.frames++;
++            T.sumDt += dt;
++            T.worstDt = std::max(T.worstDt, dt);
++            if (T.frameLog) {
++                std::fprintf(T.frameLog, "F,%.6f,%.4f\n", unixNow(), 1000.0 * dt);
++            }
++        }
++
++        // Collect the oldest pending GPU timing
++        const int old = (T.slot + 1) % Slots;
++        if (T.pending[old]) {
++            GLint avail = 0;
++            glGetQueryObjectiv(T.qEnd[old], GL_QUERY_RESULT_AVAILABLE, &avail);
++            if (avail) {
++                GLuint64 a = 0;
++                GLuint64 b = 0;
++                glGetQueryObjectui64v(T.qStart[old], GL_QUERY_RESULT, &a);
++                glGetQueryObjectui64v(T.qEnd[old], GL_QUERY_RESULT, &b);
++                const double g = static_cast<double>(b - a) / 1e6;
++                T.gpuFrames++;
++                T.sumGpu += g;
++                T.worstGpu = std::max(T.worstGpu, g);
++                if (T.frameLog) {
++                    std::fprintf(T.frameLog, "G,%.6f,%.4f\n", unixNow(), g);
++                }
++                T.pending[old] = false;
++            }
++        }
++
++        if (now - T.windowStart >= 1.0 && T.frames > 0) {
++            LINFOC("FrameTiming", std::format(
++                "[spike] fps={:.2f} mean_ms={:.2f} worst_ms={:.2f} gpu_mean_ms={:.2f} "
++                "gpu_worst_ms={:.2f} frames={} gpu_frames={}",
++                T.frames / (now - T.windowStart), 1000.0 * T.sumDt / T.frames,
++                1000.0 * T.worstDt,
++                T.gpuFrames > 0 ? T.sumGpu / T.gpuFrames : -1.0, T.worstGpu,
++                T.frames, T.gpuFrames
++            ));
++            if (T.frameLog) {
++                std::fflush(T.frameLog);
++            }
++            T.windowStart = now;
++            T.frames = 0;
++            T.sumDt = 0.0;
++            T.worstDt = 0.0;
++            T.gpuFrames = 0;
++            T.sumGpu = 0.0;
++            T.worstGpu = 0.0;
++        }
++
++        T.slot = (T.slot + 1) % Slots;
++        glQueryCounter(T.qStart[T.slot], GL_TIMESTAMP);
++    }
++
++    void frameEnd() {
++        if (!T.initialized) {
++            return;
++        }
++        glQueryCounter(T.qEnd[T.slot], GL_TIMESTAMP);
++        T.pending[T.slot] = true;
++    }
++} // namespace frametiming
++
+ void mainPreSyncFunc() {
+     ZoneScoped;
+     LTRACE("main::mainPreSyncFunc(begin)");
++    frametiming::frameStart();
+ 
+     try {
+         global::openSpaceEngine->preSynchronization();
+@@ -646,6 +771,7 @@ void mainPostDrawFunc() {
+ #endif // OPENVR_SUPPORT
+ 
+     global::openSpaceEngine->postDraw();
++    frametiming::frameEnd();
+ 
+     LTRACE("main::mainPostDrawFunc(end)");
+ }
+-- 
+2.54.0 (Apple Git-157)
+

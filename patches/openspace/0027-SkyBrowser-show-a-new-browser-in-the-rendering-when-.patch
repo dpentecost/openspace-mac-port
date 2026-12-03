@@ -1,0 +1,52 @@
+From 050f69322f8ea04ac216bc3097477741d53108a1 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Sat, 14 Nov 2026 13:27:53 -0500
+Subject: [PATCH] SkyBrowser: show a new browser in the rendering when there is
+ no embedded UI
+
+The sky browser is created hidden because the embedded user interface (CefWebGui) draws
+it under its WorldWide Telescope window. With the web GUI in a separate browser, no
+module CefWebGui, nothing showed it. Without that module a new browser now starts
+visible: in a fisheye window placed by direction, 30 degrees up straight ahead (scale
+0.9); otherwise left of the center at scale 0.45, away from where the target starts.
+The placement goes in the Placement table; the existing top-level FaceCamera and
+CartesianPosition keys are left as they are. Chosen by Dave, 14 Nov.
+---
+ modules/skybrowser/skybrowsermodule_lua.inl | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/modules/skybrowser/skybrowsermodule_lua.inl b/modules/skybrowser/skybrowsermodule_lua.inl
+index 4dc4ac2..9404b44 100644
+--- a/modules/skybrowser/skybrowsermodule_lua.inl
++++ b/modules/skybrowser/skybrowsermodule_lua.inl
+@@ -499,11 +499,26 @@ std::string prunedIdentifier(std::string identifier) {
+     double fov = 70.0;
+     double size = sizeFromFov(fov, galacticTarget);
+ 
++#ifdef OPENSPACE_MODULE_CEFWEBGUI_ENABLED
++    // The browser is drawn under the embedded user interface's WorldWide Telescope window
++    const std::string display;
++#else // ^^^^ OPENSPACE_MODULE_CEFWEBGUI_ENABLED // !CEFWEBGUI vvvv
++    // Without the embedded user interface (e.g. the web GUI in a separate browser) there
++    // is no window to show the browser in, so it is shown in the rendering itself: in a
++    // fisheye (dome) by direction, 30 degrees up straight ahead; otherwise left of the
++    // center, away from where the target starts
++    const std::string display = global::windowDelegate->isFisheyeRendering() ?
++        "IsHidden = false, Placement = { Scale = 0.9, UseRadiusAzimuthElevation = true,"
++        "RadiusAzimuthElevation = { 2.0, 0.0, 0.5236 } }," :
++        "IsHidden = false, Placement = { Scale = 0.45,"
++        "CartesianPosition = { -0.6, 0.0, -2.1 } },";
++#endif // OPENSPACE_MODULE_CEFWEBGUI_ENABLED
++
+     const std::string browser = "{"
+         "Identifier = '" + idBrowser + "',"
+         "Type = 'ScreenSpaceSkyBrowser',"
+         "Name = '" + nameBrowser + "',"
+-        "Url = '" + url + "',"
++        "Url = '" + url + "'," + display +
+         "FaceCamera = false,"
+         "CartesianPosition = " + to_string(positionBrowser) +
+      "}";
+-- 
+2.54.0 (Apple Git-157)
+

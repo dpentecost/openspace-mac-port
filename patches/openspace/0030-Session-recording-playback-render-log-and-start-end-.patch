@@ -1,0 +1,227 @@
+From d59e9a831ffac4bb1b8d89f6aa225440367bdafa Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 17:38:33 -0500
+Subject: [PATCH 30/33] Session recording playback: render log and start, end
+ and hold controls for frame output
+
+For fixed-step offline renders driven by a script (the port's render path, P4). All off
+unless the environment asks; then playback is as upstream:
+
+- OSMAC_RENDER_LOG=<file>: one line per playback tick while frames are saved.
+- OSMAC_PLAYBACK_START_FRAME=<n>: the first frame saved is n (show time n / fps); by
+  default the stock behaviour (the first tick is never saved).
+- OSMAC_PLAYBACK_END_FRAME=<n>: stop the playback after frame n is saved ("osmac render:
+  end frame reached").
+- OSMAC_PLAYBACK_HOLD=<s>: before the first saved frame, hold the camera at its pose for
+  s wall seconds (and until the anchor reports its desired data), show time not advancing.
+
+Frame number = round(show time * fps). Switches: packaging/SWITCHES.md.
+Folded from the port's dev patch os/0013 (P4 step 5).
+
+Upstream would:
+- take these as Lua functions and properties of the session recording handler, not
+  environment variables.
+---
+ src/interaction/sessionrecordinghandler.cpp | 141 +++++++++++++++++++-
+ 1 file changed, 136 insertions(+), 5 deletions(-)
+
+diff --git a/src/interaction/sessionrecordinghandler.cpp b/src/interaction/sessionrecordinghandler.cpp
+index a761d0b..1ed2c61 100644
+--- a/src/interaction/sessionrecordinghandler.cpp
++++ b/src/interaction/sessionrecordinghandler.cpp
+@@ -64,6 +64,36 @@
+ 
+ #include "sessionrecordinghandler_lua.inl"
+ 
++// osmac (P4): offline render control, all off unless the environment asks.
++//   OSMAC_RENDER_LOG=<file>         one line per playback tick while frames are saved
++//   OSMAC_PLAYBACK_START_FRAME=<n>  first frame saved is n (show time n / fps); default:
++//                                   stock behaviour (the first tick is never saved)
++//   OSMAC_PLAYBACK_END_FRAME=<n>    stop the playback after frame n is saved
++//   OSMAC_PLAYBACK_HOLD=<s>         before the first saved frame, hold the camera at its
++//                                   pose for s wall seconds (and until the anchor reports
++//                                   its desired data), show time not advancing
++// Frame number = round(show time * fps), show time = the playback's elapsed time.
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++namespace {
++    struct OsmacRender {
++        std::FILE* log = nullptr;
++        long startFrame = -1;
++        long endFrame = -1;
++        double hold = 0.0;
++        bool holding = false;
++        std::chrono::steady_clock::time_point holdUntil;
++        long ticks = 0;
++    } osmacRender;
++
++    long osmacEnvLong(const char* name, long def) {
++        const char* v = std::getenv(name);
++        return (v && *v) ? std::atol(v) : def;
++    }
++} // namespace
++
+ namespace {
+     using namespace openspace;
+ 
+@@ -174,7 +204,10 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+     }
+ 
+     //  ... < _previous < ... < prevCamera <= now <= nextCamera < ...
+-    std::vector<SessionRecording::Entry>::const_iterator prevCamera = probe - 1;
++    // osmac (P4): at show time 0 with no step yet (the hold), probe is begin() and
++    // probe - 1 would read before the timeline (a crash on the first tick otherwise)
++    std::vector<SessionRecording::Entry>::const_iterator prevCamera =
++        probe == _timeline.entries.begin() ? probe : probe - 1;
+     while (prevCamera != _timeline.entries.begin() &&
+            !std::holds_alternative<SessionRecording::Entry::Camera>(prevCamera->value))
+     {
+@@ -253,9 +286,19 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+         const SceneGraphNode* focusNode =
+             global::navigationHandler->orbitalNavigator().anchorNode();
+         const Renderable* focusRenderable = focusNode->renderable();
+-        if (!_playback.waitForLoading ||
+-            !focusRenderable || focusRenderable->renderedWithDesiredData())
+-        {
++        const bool anchorReady =
++            !focusRenderable || focusRenderable->renderedWithDesiredData();
++        const double sdt = _playback.saveScreenshots.deltaTime;
++        const char* kind = "wait";
++        unsigned int shotNumber = 0;
++        if (osmacRender.holding) {
++            // fixedDeltaTimeDuringFrameOutput() returned 0 while holding
++            kind = "hold";
++            if (anchorReady && std::chrono::steady_clock::now() >= osmacRender.holdUntil) {
++                osmacRender.holding = false;
++            }
++        }
++        else if (!_playback.waitForLoading || anchorReady) {
+             _playback.saveScreenshots.currentRecordedTime +=
+                 std::chrono::microseconds(static_cast<long>(dt * 1000000));
+             _playback.saveScreenshots.currentApplicationTime += dt;
+@@ -263,10 +306,53 @@ void SessionRecordingHandler::tickPlayback(double dt) {
+             // Unfortunately the first frame is sometimes rendered because globebrowsing
+             // reports that all chunks are rendered when they apparently are not.
+             // previousTime == 0.0 -> rendering the first frame
+-            if (previousTime != 0.0) {
++            // (osmac: with OSMAC_PLAYBACK_START_FRAME the hold does that job instead)
++            if (dt == 0.0) {
++                kind = "zero";  // ready now, but time did not advance this tick
++            }
++            else if (previousTime != 0.0 || osmacRender.startFrame >= 1) {
+                 global::renderEngine->takeScreenshot();
++                shotNumber = global::renderEngine->latestScreenshotNumber();
++                kind = "shot";
++            }
++            else {
++                kind = "first";
+             }
+         }
++        if (osmacRender.log) {
++            const Camera* cam = global::navigationHandler->camera();
++            const glm::dvec3 p = cam->position();
++            const glm::dquat q = cam->rotationQuaternion();
++            const double wall = std::chrono::duration<double>(
++                std::chrono::system_clock::now().time_since_epoch()
++            ).count();
++            std::fprintf(osmacRender.log,
++                "%s,%.6f,%ld,%ld,%u,%.9f,%.9f,%.9f,%.6f,%.17g,%.17g,%.17g,"
++                "%.17g,%.17g,%.17g,%.17g,%s,%d\n",
++                kind, wall, osmacRender.ticks,
++                std::lround(_playback.elapsedTime / sdt), shotNumber,
++                _playback.elapsedTime, dt,
++                _playback.saveScreenshots.currentApplicationTime,
++                global::timeManager->time().j2000Seconds(),
++                p.x, p.y, p.z, q.w, q.x, q.y, q.z,
++                focusNode ? focusNode->identifier().c_str() : "-",
++                anchorReady ? 1 : 0
++            );
++            std::fflush(osmacRender.log);
++        }
++        osmacRender.ticks++;
++        if (std::string_view(kind) == "shot" && osmacRender.endFrame >= 1 &&
++            std::lround(_playback.elapsedTime / sdt) >= osmacRender.endFrame)
++        {
++            _currentEntry = probe;
++            if (osmacRender.log) {
++                std::fclose(osmacRender.log);
++                osmacRender.log = nullptr;
++            }
++            LINFO("osmac render: end frame reached");
++            stopPlayback();
++            return;
++        }
+     }
+ 
+     _currentEntry = probe;
+@@ -446,6 +532,44 @@ void SessionRecordingHandler::startPlayback(SessionRecording timeline, bool loop
+         _playback.saveScreenshots.deltaTime = 1.0 / *saveScreenshotFps;
+     }
+ 
++    // osmac (P4): render control
++    osmacRender = OsmacRender();
++    if (_playback.saveScreenshots.enabled) {
++        if (const char* f = std::getenv("OSMAC_RENDER_LOG"); f && *f) {
++            osmacRender.log = std::fopen(f, "a");
++            if (osmacRender.log) {
++                std::fprintf(osmacRender.log,
++                    "# kind,wall_s,tick,frame,shot_number,show_time,dt,app_time,"
++                    "j2000,cam_x,cam_y,cam_z,q_w,q_x,q_y,q_z,anchor,anchor_ready\n");
++                std::fflush(osmacRender.log);
++            }
++        }
++        osmacRender.startFrame = osmacEnvLong("OSMAC_PLAYBACK_START_FRAME", -1);
++        osmacRender.endFrame = osmacEnvLong("OSMAC_PLAYBACK_END_FRAME", -1);
++        if (const char* h = std::getenv("OSMAC_PLAYBACK_HOLD"); h && *h) {
++            osmacRender.hold = std::atof(h);
++        }
++        const double sdt = _playback.saveScreenshots.deltaTime;
++        if (osmacRender.startFrame >= 1) {
++            // the first tick adds one step: frame startFrame is the first one saved
++            const double t0 = (osmacRender.startFrame - 1) * sdt;
++            _playback.elapsedTime = t0;
++            _playback.saveScreenshots.currentApplicationTime += t0;
++            _playback.saveScreenshots.currentRecordedTime +=
++                std::chrono::microseconds(static_cast<long>(t0 * 1000000));
++        }
++        if (osmacRender.hold > 0.0) {
++            osmacRender.holding = true;
++            osmacRender.holdUntil = std::chrono::steady_clock::now() +
++                std::chrono::microseconds(static_cast<long>(osmacRender.hold * 1e6));
++        }
++        LINFO(std::format(
++            "osmac render: fps {}, start frame {}, end frame {}, hold {} s, log {}",
++            1.0 / sdt, osmacRender.startFrame, osmacRender.endFrame, osmacRender.hold,
++            osmacRender.log ? "on" : "off"
++        ));
++    }
++
+     global::navigationHandler->orbitalNavigator().markCameraInteraction();
+ 
+     LINFO("Playback session started");
+@@ -528,6 +652,10 @@ void SessionRecordingHandler::stopPlayback() {
+     }
+ 
+     LINFO("Session playback finished");
++    if (osmacRender.log) {  // osmac (P4)
++        std::fclose(osmacRender.log);
++        osmacRender.log = nullptr;
++    }
+     _state = SessionState::Idle;
+     cleanUpTimelinesAndKeyframes();
+     global::eventEngine->publishEvent<EventSessionRecordingPlayback>(
+@@ -669,6 +797,9 @@ double SessionRecordingHandler::fixedDeltaTimeDuringFrameOutput() const {
+     // while we are doing this
+     const SceneGraphNode* an = global::navigationHandler->orbitalNavigator().anchorNode();
+     const Renderable* focusRenderable = an->renderable();
++    if (osmacRender.holding) {
++        return 0.0;  // osmac (P4): hold at the first frame's pose
++    }
+     if (!focusRenderable || focusRenderable->renderedWithDesiredData()) {
+         return _playback.saveScreenshots.deltaTime;
+     }
+-- 
+2.54.0 (Apple Git-157)
+

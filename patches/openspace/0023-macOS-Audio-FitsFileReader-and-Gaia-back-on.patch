@@ -1,0 +1,97 @@
+From 81d3240510cf22f26fd86d7519bd5efb4d052991 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 16:48:22 -0500
+Subject: [PATCH 23/24] macOS: Audio, FitsFileReader and Gaia back on
+
+vcpkg.json gets ccfits, cfitsio[curl] and soloud back (patch 0001 had trimmed them).
+The SoLoud overlay port supports osx and builds SoLoud's CoreAudio backend there.
+gaiastars.asset refused every Mac; RenderableGaiaStars needs OpenGL 4.3 (SSBOs), so the
+asset now checks for that instead (Mesa's Zink gives 4.6).
+---
+ data/assets/scene/milkyway/gaia/gaiastars.asset | 7 ++++---
+ support/vcpkg/ports/soloud/portfile.cmake       | 5 ++++-
+ support/vcpkg/ports/soloud/vcpkg.json           | 4 ++--
+ vcpkg.json                                      | 6 ++++++
+ 4 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/data/assets/scene/milkyway/gaia/gaiastars.asset b/data/assets/scene/milkyway/gaia/gaiastars.asset
+index 7ace479..ef1ba7f 100644
+--- a/data/assets/scene/milkyway/gaia/gaiastars.asset
++++ b/data/assets/scene/milkyway/gaia/gaiastars.asset
+@@ -1,6 +1,7 @@
+-local fullOS = openspace.systemCapabilities.fullOperatingSystem()
+-if string.find(fullOS, "Darwin") then
+-  openspace.printWarning("Gaia module (RenderableGaiaStars) not supported on mac")
++-- RenderableGaiaStars uses shader storage buffers (OpenGL 4.3). Apple's own OpenGL stops
++-- at 4.1; a Mac running OpenSpace through Mesa (Zink) has 4.6
++if not openspace.openglCapabilities.hasOpenGLVersion("4.3") then
++  openspace.printWarning("Gaia module (RenderableGaiaStars) needs OpenGL 4.3")
+   return
+ end
+ 
+diff --git a/support/vcpkg/ports/soloud/portfile.cmake b/support/vcpkg/ports/soloud/portfile.cmake
+index 18adf6a..ba31287 100644
+--- a/support/vcpkg/ports/soloud/portfile.cmake
++++ b/support/vcpkg/ports/soloud/portfile.cmake
+@@ -33,12 +33,15 @@ else()
+ endif()
+ 
+ # Mirrors the backend selection previously hardcoded in modules/audio/CMakeLists.txt: SDL2 off,
+-# WinMM on Windows, ALSA on Linux. The NULL backend stays on the upstream default (ON).
++# WinMM on Windows, ALSA on Linux, CoreAudio (SoLoud's own backend, AudioToolbox) on macOS.
++# The NULL backend stays on the upstream default (ON).
+ list(APPEND OPTIONS -DSOLOUD_BACKEND_SDL2=OFF)
+ if(VCPKG_TARGET_IS_WINDOWS)
+     list(APPEND OPTIONS -DSOLOUD_BACKEND_WINMM=ON)
+ elseif(VCPKG_TARGET_IS_LINUX)
+     list(APPEND OPTIONS -DSOLOUD_BACKEND_ALSA=ON)
++elseif(VCPKG_TARGET_IS_OSX)
++    list(APPEND OPTIONS -DSOLOUD_BACKEND_COREAUDIO=ON)
+ endif()
+ 
+ # SoLoud decodes MP3 through the vendored dr_mp3.h, which selects its NEON SIMD path on
+diff --git a/support/vcpkg/ports/soloud/vcpkg.json b/support/vcpkg/ports/soloud/vcpkg.json
+index 57a3a55..22412f3 100644
+--- a/support/vcpkg/ports/soloud/vcpkg.json
++++ b/support/vcpkg/ports/soloud/vcpkg.json
+@@ -1,11 +1,11 @@
+ {
+   "name": "soloud",
+   "version-date": "2024-08-13",
+-  "port-version": 3,
++  "port-version": 4,
+   "description": "SoLoud is an easy to use, free, portable c/c++ audio engine for games.",
+   "homepage": "https://solhsa.com/soloud/",
+   "license": "Zlib",
+-  "supports": "!(uwp | android | osx)",
++  "supports": "!(uwp | android)",
+   "dependencies": [
+     {
+       "name": "alsa",
+diff --git a/vcpkg.json b/vcpkg.json
+index 12040d1..d8f34eb 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -19,6 +19,11 @@
+       "name": "assimp",
+       "features": ["draco"]
+     },
++    "ccfits",
++    {
++      "name": "cfitsio",
++      "features": ["curl"]
++    },
+     "curl",
+     {
+       "name": "date",
+@@ -42,6 +47,7 @@
+     "lz4",
+     "nlohmann-json",
+     "scnlib",
++    "soloud",
+     {
+       "name": "sgct",
+       "features": ["calibrator"]
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,120 @@
+From 18b084806ec65c1e8b1e6b94f35b76ac221f6ff6 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:54:46 -0500
+Subject: [PATCH 04/15] spike 0012: no inotify on Apple
+
+---
+ src/filesystem/filesystem.cpp       |  8 +++++
+ src/filesystem/filesystem.linux.cpp | 55 +++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+)
+
+diff --git a/src/filesystem/filesystem.cpp b/src/filesystem/filesystem.cpp
+index 68904ba79..130ec4c93 100644
+--- a/src/filesystem/filesystem.cpp
++++ b/src/filesystem/filesystem.cpp
+@@ -44,7 +44,9 @@
+ #include <cstring>
+ #include <dirent.h>
+ #include <pwd.h>
++#ifndef __APPLE__
+ #include <sys/inotify.h>
++#endif // __APPLE__
+ #include <sys/param.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+@@ -83,9 +85,15 @@ FileSystem::FileSystem() {
+     // This code can't be moved to the initializer list as the inotifyWatcher function
+     // passed into the thread will be called immediately. This will try to access the
+     // FileSys global and lead to an assertion as the global object has not yet finished
++#ifdef __APPLE__
++    // OpenSpace Mac spike: no inotify on macOS; file watching is disabled
++    _inotifyHandle = -1;
++    _keepGoing = false;
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     _inotifyHandle = inotify_init();
+     _keepGoing = true;
+     _t = std::thread(inotifyWatcher);
++#endif // __APPLE__
+ #endif // WIN32
+ }
+ 
+diff --git a/src/filesystem/filesystem.linux.cpp b/src/filesystem/filesystem.linux.cpp
+index 7a0d5303a..ddd3c3a13 100644
+--- a/src/filesystem/filesystem.linux.cpp
++++ b/src/filesystem/filesystem.linux.cpp
+@@ -38,11 +38,65 @@
+ #include <pwd.h>
+ #include <regex>
+ #include <unistd.h>
++#ifndef __APPLE__
+ #include <sys/inotify.h>
++#endif // __APPLE__
+ #include <sys/param.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
++#ifdef __APPLE__
++// OpenSpace Mac spike: macOS has no inotify. File change notifications (used for hot
++// reloading of shaders and assets) are disabled; listeners are recorded but never fire.
++namespace {
++    constexpr std::string_view _loggerCat = "FileSystem";
++} // namespace
++
++namespace openspace::filesystem {
++
++int FileSystem::FileChangeInfo::NextIdentifier = 0;
++
++void FileSystem::initializeInternalLinux() {
++    _inotifyHandle = -1;
++    _keepGoing = false;
++}
++
++void FileSystem::deinitializeInternalLinux() {
++    _keepGoing = false;
++    if (_t.joinable()) {
++        _t.join();
++    }
++}
++
++int FileSystem::addFileListener(std::filesystem::path path,
++                                File::FileChangedCallback callback)
++{
++    const int idx = FileChangeInfo::NextIdentifier;
++    FileChangeInfo info = {
++        .identifier = idx,
++        .inotifyHandle = -1,
++        .path = std::move(path),
++        .callback = std::move(callback)
++    };
++    _trackedFiles.push_back(std::move(info));
++    FileChangeInfo::NextIdentifier += 1;
++    return idx;
++}
++
++void FileSystem::removeFileListener(int callbackIdentifier) {
++    for (size_t i = 0; i < _trackedFiles.size(); i += 1) {
++        if (_trackedFiles[i].identifier == callbackIdentifier) {
++            _trackedFiles.erase(_trackedFiles.begin() + i);
++            return;
++        }
++    }
++    LWARNING(std::format("Could not find callback identifier '{}'", callbackIdentifier));
++}
++
++void FileSystem::inotifyWatcher() {}
++
++} // namespace openspace::filesystem
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+ namespace {
+     constexpr std::string_view _loggerCat = "FileSystem";
+     constexpr uint32_t Mask =
+@@ -165,5 +219,6 @@ void FileSystem::inotifyWatcher() {
+ }
+ 
+ } // namespace openspace::filesystem
++#endif // __APPLE__
+ 
+ #endif // WIN32
+-- 
+2.54.0 (Apple Git-157)
+

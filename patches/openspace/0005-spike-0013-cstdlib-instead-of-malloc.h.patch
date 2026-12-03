@@ -1,0 +1,25 @@
+From 75663ced824d49bcdffafefa4260a62cbc6ba591 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:54:46 -0500
+Subject: [PATCH 05/15] spike 0013: cstdlib instead of malloc.h
+
+---
+ src/engine/downloadmanager.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/engine/downloadmanager.cpp b/src/engine/downloadmanager.cpp
+index 6381189e2..332cc234a 100644
+--- a/src/engine/downloadmanager.cpp
++++ b/src/engine/downloadmanager.cpp
+@@ -34,7 +34,7 @@
+ #include <cerrno>
+ #include <cstdio>
+ #include <cstring>
+-#include <malloc.h>
++#include <cstdlib>
+ #include <sstream>
+ #include <string_view>
+ #include <thread>
+-- 
+2.54.0 (Apple Git-157)
+

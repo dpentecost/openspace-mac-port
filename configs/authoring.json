@@ -1,0 +1,67 @@
+{
+  "version": 2,
+  "masteraddress": "localhost",
+  "settings": {
+    "display": {
+      "swapinterval": 1
+    }
+  },
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "windows": [
+        {
+          "name": "OpenSpace",
+          "stereo": "none",
+          "pos": {
+            "x": -1759,
+            "y": -1050
+          },
+          "viewports": [
+            {
+              "tracked": true,
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "PlanarProjection",
+                "fov": {
+                  "hfov": 97.125131,
+                  "vfov": 50.534015846724
+                }
+              }
+            }
+          ],
+          "size": {
+            "x": 2400,
+            "y": 1000
+          },
+          "resizable": true
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.065,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port, authoring: a resizable 2400x1000-point window on the LG ultrawide (1x), placed for the display layout of 13 Nov 2026 (portable display main, LG above it at GLFW (-1799, -1080)); vsync on. Not for measured runs (those use spike_960x540.json).",
+    "license": "MIT License",
+    "name": "Authoring (LG)",
+    "version": "1.0"
+  }
+}

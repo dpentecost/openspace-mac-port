@@ -1,0 +1,40 @@
+From 747bae73ac1f2c30dd5a3e1bf285a1f0262028c3 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 12 Nov 2026 10:56:40 -0500
+Subject: [PATCH 17/17] hover_indicator: only add the marker when the
+ SkyBrowser module is loaded
+
+Without the module nothing hides the marker, and it shows as a ring in the
+sky. Deinitialisation removes the node only if it exists.
+---
+ data/assets/modules/skybrowser/hover_indicator.asset | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/data/assets/modules/skybrowser/hover_indicator.asset b/data/assets/modules/skybrowser/hover_indicator.asset
+index 8ddae83a4..eaa173f49 100644
+--- a/data/assets/modules/skybrowser/hover_indicator.asset
++++ b/data/assets/modules/skybrowser/hover_indicator.asset
+@@ -32,12 +32,19 @@ local Indicator = {
+ 
+ 
+ asset.onInitialize(function()
++  -- Without the SkyBrowser module nothing would ever hide the marker, so it would sit
++  -- in the sky as a ring. Only add it when the module is there to control it
++  if not openspace.modules.isLoaded("SkyBrowser") then
++    return
++  end
+   openspace.addSceneGraphNode(Indicator)
+   openspace.skybrowser.setHoverIndicator("HoverIndicator")
+ end)
+ 
+ asset.onDeinitialize(function()
+-  openspace.removeSceneGraphNode(Indicator)
++  if openspace.hasSceneGraphNode(Indicator.Identifier) then
++    openspace.removeSceneGraphNode(Indicator)
++  end
+ end)
+ 
+ asset.export(Indicator)
+-- 
+2.54.0 (Apple Git-157)
+

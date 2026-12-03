@@ -1,0 +1,81 @@
+{
+  "version": 2,
+  "masteraddress": "localhost",
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "windows": [
+        {
+          "name": "OpenSpace",
+          "fullscreen": true,
+          "stereo": "none",
+          "size": {
+            "x": 1080,
+            "y": 1080
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "FisheyeProjection",
+                "fov": 180.0,
+                "quality": "1k",
+                "orientation": {
+                  "pitch": -20.0,
+                  "yaw": 0.0,
+                  "roll": 0.0
+                },
+                "background": {
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0,
+                  "a": 1.0
+                }
+              }
+            }
+          ],
+          "res": {
+            "x": 2048,
+            "y": 2048
+          },
+          "letterbox": true,
+          "syphon": {
+            "enabled": true,
+            "name": "OpenSpace dome master"
+          },
+          "monitor": 1
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.06,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port, P3b show configuration: 2048x2048 fisheye master, 1k faces, pitch -20, full screen on GLFW monitor 1 (the LG ULTRAWIDE, 2560x1080, on this Mac mini) at the display's own mode, letterboxed: the master drawn as a centred 1080x1080 square, black around it (SGCT patch 0009). Background black. Outputs: syphon.",
+    "license": "MIT License",
+    "name": "Fisheye",
+    "version": "1.0"
+  },
+  "settings": {
+    "display": {
+      "swapinterval": 0
+    }
+  }
+}

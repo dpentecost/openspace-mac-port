@@ -1,0 +1,29 @@
+From 64849449d2be46e0149a2b52b0a965ded15a0158 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 20:51:53 -0500
+Subject: [PATCH 1/9] spike 0026: optional GL debug context
+
+---
+ apps/OpenSpace/main.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 1714ca2..f18b8be 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -1856,6 +1856,12 @@ int main(int argc, char* argv[]) {
+     std::vector<std::string> arg(argv + 1, argv + argc);
+     LDEBUG("Parsing commandline arguments");
+     sgct::Configuration config = parseArguments(arg);
++    // OpenSpace Mac spike (patch 0026, not for upstream as is): OpenSpace enables GL debug
++    // output from openspace.cfg but never asks SGCT for a debug context. Request one when
++    // SPIKE_GL_DEBUG_CONTEXT=1, so that a single diagnostic pass can see driver messages.
++    if (const char* e = std::getenv("SPIKE_GL_DEBUG_CONTEXT"); e && std::string_view(e) == "1") {
++        config.useOpenGLDebugContext = true;
++    }
+     LDEBUG("Loading cluster information");
+     config::Cluster cluster;
+     try {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,61 @@
+From a1c89ddcf70468ea1fcc37227d634dc3d367162c Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 14:12:26 -0500
+Subject: [PATCH 08/15] spike 0017: no par_unseq on Apple
+
+---
+ modules/space/rendering/renderableorbitalkepler.cpp | 4 ++++
+ src/scene/scene_lua.inl                             | 4 ++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
+index 93b32986b..977582d2d 100644
+--- a/modules/space/rendering/renderableorbitalkepler.cpp
++++ b/modules/space/rendering/renderableorbitalkepler.cpp
+@@ -576,7 +576,9 @@ void RenderableOrbitalKepler::update(const UpdateData& data) {
+     const bool update = _lastTimestamp != data.time.j2000Seconds();
+     if (update || _forceUpdate) {
+         std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+             std::execution::par_unseq,
++#endif // __APPLE__
+             _threadIds.begin(),
+             _threadIds.end(),
+             [&](int threadId) {
+@@ -836,7 +838,9 @@ void RenderableOrbitalKepler::updateBuffers() {
+     std::iota(orbitIdHolder.begin(), orbitIdHolder.end(), 0);
+ 
+     std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+         std::execution::par_unseq,
++#endif // __APPLE__
+         orbitIdHolder.begin(),
+         orbitIdHolder.end(),
+         [&](int index) {
+diff --git a/src/scene/scene_lua.inl b/src/scene/scene_lua.inl
+index b6f25f487..bd3947756 100644
+--- a/src/scene/scene_lua.inl
++++ b/src/scene/scene_lua.inl
+@@ -304,7 +304,9 @@ namespace {
+ 
+         std::mutex mutex;
+         std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+             std::execution::par_unseq,
++#endif // __APPLE__
+             properties.cbegin(),
+             properties.cend(),
+             [&](Property* prop) {
+@@ -348,7 +350,9 @@ namespace {
+ 
+         std::mutex mutex;
+         std::for_each(
++#ifndef __APPLE__ // OpenSpace Mac spike: no parallel STL in Apple libc++
+             std::execution::par_unseq,
++#endif // __APPLE__
+             propertyOwners.cbegin(),
+             propertyOwners.cend(),
+             [&](PropertyOwner* propOwner) {
+-- 
+2.54.0 (Apple Git-157)
+

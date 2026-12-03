@@ -1,0 +1,23 @@
+# Which entitlements each signed item gets (P6 step 8.2). packaging/sign.sh reads it.
+# <path inside the folder holding the apps, a shell glob>	<entitlements file in this folder>
+# Anything not listed (libraries, frameworks, plugins) is signed with no entitlements.
+# Sources: CEF helpers = Chromium 127's own (chromium-127/, the same Chromium as CEF 127.3.5);
+# node = Node 22.15.0's own signed binary, minus get-task-allow and
+# allow-dyld-environment-variables (refused by notarisation / the kickoff) and
+# disable-executable-page-protection and disable-library-validation (not needed: no native
+# add-ons; tested).
+# disable-library-validation on OpenSpace, the launcher and the CEF helpers: an ad hoc test
+# (1 Dec) refused the bundle's own libmpv ("different Team IDs": ad hoc code has none).
+# Kickoff rule 8.2: added in BOTH the Mini's and the Air's runs; removing it is a P7 item,
+# once a notarised (one Team ID) build can be tested without it.
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper.app	cef-helper.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Alerts).app	cef-helper.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (GPU).app	cef-gpu.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Renderer).app	cef-renderer.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Plugin).app	cef-plugin.plist
+OpenSpace.app/Contents/MacOS/node	node.plist
+OpenSpace.app/Contents/MacOS/OpenSpace	show.plist
+OpenSpace.app/Contents/MacOS/OpenSpaceLauncher	show.plist
+OpenSpace.app	show.plist
+OpenSpace Desktop.app	start-app.plist
+OpenSpace Dome.app	start-app.plist

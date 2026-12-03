@@ -1,0 +1,68 @@
+--- a/src/window.cpp	2026-11-13 16:42:58
++++ b/src/window.cpp	2026-11-14 13:01:25
+@@ -606,6 +606,15 @@
+         glfwWindowHint(GLFW_BLUE_BITS, currentMode->blueBits);
+     }
+ 
++    // Create a windowed window where it belongs. Created on the main display and moved
++    // afterwards (glfwSetWindowPos below), macOS shrinks a window that is larger than the
++    // main display to fit it, and it keeps that size on the other display
++    const glm::ivec2 requestedSize = _windowSize;
++    if (!_isFullScreen && _windowPos) {
++        glfwWindowHint(GLFW_POSITION_X, _windowPos->x);
++        glfwWindowHint(GLFW_POSITION_Y, _windowPos->y);
++    }
++
+     {
+         ZoneScopedN("glfwCreateWindow");
+         _windowHandle = glfwCreateWindow(
+@@ -615,6 +624,8 @@
+             mon,
+             share
+         );
++        glfwWindowHint(GLFW_POSITION_X, GLFW_ANY_POSITION);
++        glfwWindowHint(GLFW_POSITION_Y, GLFW_ANY_POSITION);
+         glfwSetWindowUserPointer(_windowHandle, this);
+         if (_windowHandle == nullptr) {
+             throw Err(8000, "Error opening GLFW window");
+@@ -739,6 +750,22 @@
+                 win->_hasFocus = (state == GLFW_TRUE);
+             }
+         );
++
++        if (_windowPos) {
++            // macOS may still clamp the size at creation to the main display. Now that
++            // the window is on its own display and the callbacks are in place, ask for
++            // the configured size again, then record the sizes the window really has:
++            // a resize made before the first event poll does not reach the callbacks
++            glfwSetWindowSize(_windowHandle, requestedSize.x, requestedSize.y);
++            int w = 0;
++            int h = 0;
++            glfwGetWindowSize(_windowHandle, &w, &h);
++            _pendingWindowSize = glm::ivec2(std::max(w, 1), std::max(h, 1));
++            int fw = 0;
++            int fh = 0;
++            glfwGetFramebufferSize(_windowHandle, &fw, &fh);
++            setFramebufferResolution(glm::ivec2(std::max(fw, 1), std::max(fh, 1)));
++        }
+     }
+ 
+     const std::string title = std::format(
+@@ -1008,6 +1035,17 @@
+ 
+         _pendingFramebufferRes = std::nullopt;
+     }
++
++    // The framebuffer-to-window scale was computed once, at creation. A window created on
++    // one display and moved to another with a different scaling (or one that macOS
++    // clamped at creation and then resized) kept the old scale, and the final blit to the
++    // window drew a cropped, stretched image. Recompute it from the window's real pixel
++    // size (not _framebufferRes: a window with a fixed render resolution, such as a
++    // 2048x2048 fisheye in a 512-point window, would get 4 instead of 2)
++    glm::ivec2 pixels = glm::ivec2(0);
++    glfwGetFramebufferSize(_windowHandle, &pixels.x, &pixels.y);
++    _scale = glm::vec2(glm::max(pixels, glm::ivec2(1))) /
++        glm::vec2(glm::max(_windowSize, glm::ivec2(1)));
+ }
+ 
+ void Window::update() {

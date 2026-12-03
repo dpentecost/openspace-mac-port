@@ -1,0 +1,71 @@
+From 5673b66095012a3c418d0ddf3a134fc053b2fa67 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:53:05 -0500
+Subject: [PATCH 01/15] spike 0009: vcpkg supports osx, trimmed deps
+
+---
+ vcpkg.json | 21 +--------------------
+ 1 file changed, 1 insertion(+), 20 deletions(-)
+
+diff --git a/vcpkg.json b/vcpkg.json
+index 93b3cd3a3..12040d100 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -5,7 +5,7 @@
+   "description": ["OpenSpace."],
+   "homepage": "https://www.openspaceproject.com",
+   "license": "MIT",
+-  "supports": "!(osx | uwp | android)",
++  "supports": "!(uwp | android)",
+   "vcpkg-configuration": {
+     "default-registry": {
+       "kind": "builtin",
+@@ -19,12 +19,6 @@
+       "name": "assimp",
+       "features": ["draco"]
+     },
+-    "catch2",
+-    "ccfits",
+-    {
+-      "name": "cfitsio",
+-      "features": ["curl"]
+-    },
+     "curl",
+     {
+       "name": "date",
+@@ -43,32 +37,19 @@
+     "glbinding",
+     "glm",
+     "json-schema-validator",
+-    "kameleon",
+     "kubazip",
+     "lua",
+     "lz4",
+-    {
+-      "name": "mold",
+-      "platform": "!arm64"
+-    },
+     "nlohmann-json",
+-    "openjpeg",
+-    "oscpack",
+     "scnlib",
+     {
+       "name": "sgct",
+       "features": ["calibrator"]
+     },
+-    "soloud",
+     "spice",
+-    {
+-      "name": "spout2",
+-      "platform": "windows & !arm64"
+-    },
+     "stbimage",
+     "tiny-process-library",
+     "tinyxml2",
+-    "tuio",
+     {
+       "name": "vcpkg-cmake",
+       "host": true
+-- 
+2.54.0 (Apple Git-157)
+

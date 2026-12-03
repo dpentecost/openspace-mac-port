@@ -1,0 +1,86 @@
+From cb9a186ffe8ad30e711be442fce5731cf5f5a0bc Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 12 Nov 2026 10:56:40 -0500
+Subject: [PATCH 16/17] macOS: set df64, safe math and the Vulkan driver inside
+ the program
+
+NO_GPU_DOUBLE=1, MESA_KK_SAFE_MATH=1 and EGL_PLATFORM=surfaceless become
+defaults set at the top of main(), so a start without a shell environment
+gets the tested configuration (fixed df64). A value already in the
+environment wins. When OPENSPACE_MACOS_VK_DRIVER_FILES is set at configure
+time, VK_DRIVER_FILES is forced to it and VK_ADD_DRIVER_FILES and
+VK_ICD_FILENAMES are cleared, so MoltenVK is never loaded.
+---
+ apps/OpenSpace/CMakeLists.txt | 12 ++++++++++++
+ apps/OpenSpace/main.cpp       | 25 +++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/apps/OpenSpace/CMakeLists.txt b/apps/OpenSpace/CMakeLists.txt
+index a100f902c..173e0b17b 100644
+--- a/apps/OpenSpace/CMakeLists.txt
++++ b/apps/OpenSpace/CMakeLists.txt
+@@ -51,6 +51,18 @@ target_compile_definitions(OpenSpace PRIVATE
+   ${SPOUT_DEFINITIONS}
+ )
+ 
++if (APPLE)
++  # macOS port: the Vulkan driver manifest folder (Mesa's KosmicKrisp ICD) that main()
++  # forces before any graphics call, so MoltenVK or another installed driver is never
++  # picked up. Empty means no override.
++  set(OPENSPACE_MACOS_VK_DRIVER_FILES "" CACHE PATH "Vulkan ICD folder forced on macOS")
++  if (OPENSPACE_MACOS_VK_DRIVER_FILES)
++    target_compile_definitions(OpenSpace PRIVATE
++      "OPENSPACE_MACOS_VK_DRIVER_FILES=\"${OPENSPACE_MACOS_VK_DRIVER_FILES}\""
++    )
++  endif ()
++endif ()
++
+ if (OPENSPACE_BREAK_ON_FLOATING_POINT_EXCEPTION)
+   target_compile_definitions(OpenSpace PRIVATE "OPENSPACE_BREAK_ON_FLOATING_POINT_EXCEPTION")
+ endif ()
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index efa19b4c9..86479cb28 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -61,6 +61,7 @@
+ #include <sgct/window.h>
+ #include <stb_image.h>
+ #include <cstdint>
++#include <cstdlib>
+ #include <format>
+ #include <iostream>
+ #include <string_view>
+@@ -1197,6 +1198,30 @@ int main(int argc, char* argv[]) {
+     _putenv_s("_NT_SYMBOL_PATH", exeFolder.c_str());
+ #endif // WIN32
+ 
++#ifdef __APPLE__
++    // macOS port: graphics defaults, set before anything loads a driver, so that a
++    // double-click start behaves like the tested configuration. A value already in the
++    // environment wins, except for the Vulkan driver selection.
++    //  - NO_GPU_DOUBLE=1: hn-88's fp64 emulation (df64); Metal has no doubles.
++    //  - MESA_KK_SAFE_MATH=1: KosmicKrisp compiles with Metal's safe math, which df64
++    //    needs to keep its error terms; math functions stay fast.
++    //  - EGL_PLATFORM=surfaceless: Mesa's EGL platform for windows on a CAMetalLayer.
++    setenv("NO_GPU_DOUBLE", "1", 0);
++    setenv("MESA_KK_SAFE_MATH", "1", 0);
++    setenv("EGL_PLATFORM", "surfaceless", 0);
++#ifdef OPENSPACE_MACOS_VK_DRIVER_FILES
++    setenv("VK_DRIVER_FILES", OPENSPACE_MACOS_VK_DRIVER_FILES, 1);
++    unsetenv("VK_ADD_DRIVER_FILES");
++    unsetenv("VK_ICD_FILENAMES");
++#endif // OPENSPACE_MACOS_VK_DRIVER_FILES
++    std::cerr << "[macOS] NO_GPU_DOUBLE=" << std::getenv("NO_GPU_DOUBLE")
++        << " MESA_KK_SAFE_MATH=" << std::getenv("MESA_KK_SAFE_MATH")
++        << " EGL_PLATFORM=" << std::getenv("EGL_PLATFORM")
++        << " VK_DRIVER_FILES="
++        << (std::getenv("VK_DRIVER_FILES") ? std::getenv("VK_DRIVER_FILES") : "(unset)")
++        << std::endl;
++#endif // __APPLE__
++
+     std::setlocale(LC_ALL, "C");
+ 
+ #ifdef WIN32
+-- 
+2.54.0 (Apple Git-157)
+

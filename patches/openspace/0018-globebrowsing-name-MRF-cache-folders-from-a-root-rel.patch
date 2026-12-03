@@ -1,0 +1,98 @@
+From 4a64cb87d334af07b85ce437f0346bb1ad297d40 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 12 Nov 2026 21:18:30 -0500
+Subject: [PATCH] globebrowsing: name MRF cache folders from a root-relative
+ path with a fixed hash
+
+The cache folder was named from std::hash of the dataset's absolute path, so every
+copy of OpenSpace in another folder (or a moved one) missed the whole cache, and a
+standard-library change could rename every folder. Local files inside ${ASSETS},
+${USER_ASSETS}, ${SYNC} or ${GLOBEBROWSING} are now keyed by the root's token plus
+the relative path; everything else as before. The hash is 64-bit FNV-1a.
+---
+ .../globebrowsing/src/rawtiledatareader.cpp   | 55 ++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/modules/globebrowsing/src/rawtiledatareader.cpp b/modules/globebrowsing/src/rawtiledatareader.cpp
+index b5edc36..1fad42e 100644
+--- a/modules/globebrowsing/src/rawtiledatareader.cpp
++++ b/modules/globebrowsing/src/rawtiledatareader.cpp
+@@ -38,6 +38,7 @@
+ #include <openspace/opengl/texture.h>
+ #include <openspace/util/geodetic.h>
+ #include <algorithm>
++#include <array>
+ #include <cfloat>
+ #include <cmath>
+ #include <cstddef>
+@@ -69,6 +70,58 @@ namespace {
+ 
+     constexpr std::string_view _loggerCat = "RawTileDataReader";
+ 
++    // The MRF cache folder for a dataset is named after a hash of this key. For a local
++    // file inside one of these folders the key is the folder's token plus the path
++    // relative to it, so the cache stays valid when the installation is moved or another
++    // copy is built elsewhere. Anything else (other files, inline XML, URLs) is used as is
++    constexpr std::array<std::string_view, 4> CacheKeyRoots = {
++        "${ASSETS}", "${USER_ASSETS}", "${SYNC}", "${GLOBEBROWSING}"
++    };
++
++    std::string mrfCacheKey(const std::string& dataset) {
++        std::error_code ec;
++        const std::filesystem::path file = std::filesystem::path(dataset);
++        if (!file.is_absolute() || !std::filesystem::is_regular_file(file, ec)) {
++            return dataset;
++        }
++        const std::filesystem::path normal = file.lexically_normal();
++        std::string_view bestRoot;
++        std::filesystem::path bestRelative;
++        size_t bestLength = 0;
++        for (std::string_view root : CacheKeyRoots) {
++            const std::string token = std::string(root);
++            if (!FileSys.hasRegisteredToken(token)) {
++                continue;
++            }
++            const std::filesystem::path rootPath = absPath(token).lexically_normal();
++            const std::filesystem::path rel = normal.lexically_relative(rootPath);
++            if (rel.empty() || *rel.begin() == "..") {
++                continue;
++            }
++            // Pick the innermost root if they are nested
++            if (rootPath.native().size() > bestLength) {
++                bestLength = rootPath.native().size();
++                bestRoot = root;
++                bestRelative = rel;
++            }
++        }
++        if (bestLength == 0) {
++            return dataset;
++        }
++        return std::format("{}/{}", bestRoot, bestRelative.generic_string());
++    }
++
++    // 64-bit FNV-1a. Unlike std::hash, the result is fixed by definition, so a different
++    // compiler or standard library does not rename the cache folders
++    uint64_t fnv1a64(std::string_view text) {
++        uint64_t hash = 14695981039346656037ULL;
++        for (const unsigned char c : text) {
++            hash ^= c;
++            hash *= 1099511628211ULL;
++        }
++        return hash;
++    }
++
+     enum class Side {
+         Left = 0,
+         Top,
+@@ -271,7 +324,7 @@ std::optional<std::string> RawTileDataReader::mrfCache() {
+     const GlobeBrowsingModule& mod = *global::moduleEngine->module<GlobeBrowsingModule>();
+ 
+     const std::string datasetIdentifier =
+-        std::to_string(std::hash<std::string>{}(_datasetFilePath));
++        std::to_string(fnv1a64(mrfCacheKey(_datasetFilePath)));
+     const std::string path = std::format("{}/{}/{}/",
+         mod.mrfCacheLocation(), _cacheProperties.path, datasetIdentifier);
+     const std::filesystem::path root = absPath(path);
+-- 
+2.54.0 (Apple Git-157)
+

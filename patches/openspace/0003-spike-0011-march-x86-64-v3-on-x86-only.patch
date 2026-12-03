@@ -1,0 +1,32 @@
+From aa51b129fa687849afface1dc67ac877b9b2bbdb Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:53:05 -0500
+Subject: [PATCH 03/15] spike 0011: -march=x86-64-v3 on x86 only
+
+---
+ support/cmake/platforms/clang.cmake | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/support/cmake/platforms/clang.cmake b/support/cmake/platforms/clang.cmake
+index ae94c64bd..85386735e 100644
+--- a/support/cmake/platforms/clang.cmake
++++ b/support/cmake/platforms/clang.cmake
+@@ -27,9 +27,12 @@
+ 
+ 
+ function (internal__set_compile_options target)
+-  target_compile_options(${target} INTERFACE
+-    "-march=x86-64-v3"
+-  )
++  # OpenSpace Mac spike: x86-64-v3 only applies to x86-64 targets
++  if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
++    target_compile_options(${target} INTERFACE
++      "-march=x86-64-v3"
++    )
++  endif ()
+ 
+   target_compile_options(${target} INTERFACE
+     "-Wall"
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,29 @@
+From 43ac22499b9d39974e1b2a3e96aa93bc08f8b021 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 14:12:27 -0500
+Subject: [PATCH 09/15] spike 0018: IPC_* macros on Apple
+
+---
+ src/misc/sharedmemory.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/misc/sharedmemory.cpp b/src/misc/sharedmemory.cpp
+index e9fd1d0ae..18f576feb 100644
+--- a/src/misc/sharedmemory.cpp
++++ b/src/misc/sharedmemory.cpp
+@@ -35,9 +35,12 @@
+ #include <cstring>
+ #include <sys/shm.h>
+ // Common access type bits, used with ipcperm()
++// OpenSpace Mac spike: macOS <sys/ipc.h> already defines these as macros
++#ifndef IPC_R
+ constexpr int IPC_R = 000400; // Read permission
+ constexpr int IPC_W = 000200; // Write/alter permission
+ constexpr int IPC_M = 010000; // Permission to change control info
++#endif // IPC_R
+ #endif // WIN32
+ 
+ namespace {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,53 @@
+From cd81789174b90314a2d9b7c2b6ae5c01da085c3d Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Mon, 16 Nov 2026 18:19:29 -0500
+Subject: [PATCH 7/9] dev: OSMAC_READBACK_CTL mode sgct logs SGCT's own fenced
+ readback (P3a)
+
+---
+ apps/OpenSpace/main.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 72e0575..4bfe970 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -745,6 +745,8 @@ namespace frametiming {
+ //   sync     glGetTextureImage straight into host memory (waits for the GPU)
+ //   fence4, fence6  a ring of 4 or 6 buffers with fences, never mapping one the GPU
+ //            has not finished (P3a ruling on the readback stop); always copies to host
++//   sgct     no readback here: logs SGCT's own fenced readback (its Syphon and NDI
++//            outputs), in the fence modes' format, with SGCT's CPU ms
+ // OSMAC_READBACK_LOG names a file for "R,<unix s>,<mode>,<CPU ms in the probe>" lines;
+ // fence modes add ",<copied>,<delivered>,<superseded>,<dropped>,<age frames>,<age ms>".
+ namespace osmacReadback {
+@@ -911,6 +913,26 @@ namespace osmacReadback {
+         if (S.mode == "off") {
+             return;
+         }
++        // sgct: log the counters of SGCT's own fenced readback (the Syphon and NDI
++        // outputs, SGCT patch 0008) in the fence modes' format; the probe reads nothing
++        if (S.mode == "sgct") {
++            static sgct::Window::ReadbackStats prev;
++            const sgct::Window::ReadbackStats& st =
++                sgct::Engine::instance().windows().front()->readbackStats();
++            if (S.log && st.frames != prev.frames) {
++                const bool dl = st.delivered != prev.delivered;
++                std::fprintf(
++                    S.log, "R,%.6f,%s,%.4f,%d,%d,%d,%d,%lld,%.3f\n", spike::unixNow(),
++                    S.mode.c_str(), st.lastCpuMs, static_cast<int>(st.copied - prev.copied),
++                    dl ? 1 : 0, static_cast<int>(st.superseded - prev.superseded),
++                    static_cast<int>(st.dropped - prev.dropped),
++                    dl ? static_cast<long long>(st.lastAgeFrames) : 0LL,
++                    dl ? st.lastAgeMs : 0.0
++                );
++            }
++            prev = st;
++            return;
++        }
+         const auto t0 = std::chrono::steady_clock::now();
+         sgct::Window& window = *sgct::Engine::instance().windows().front();
+         const GLuint tex = window.frameBufferTextureEye(sgct::Eye::MonoOrLeft);
+-- 
+2.54.0 (Apple Git-157)
+

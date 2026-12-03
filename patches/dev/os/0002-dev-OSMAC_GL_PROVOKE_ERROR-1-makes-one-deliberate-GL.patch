@@ -1,0 +1,46 @@
+From d8678ac6eca81c6c0f3e66b2044486c45ec14cbb Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 12 Nov 2026 11:01:03 -0500
+Subject: [PATCH 2/9] dev: OSMAC_GL_PROVOKE_ERROR=1 makes one deliberate GL
+ error on the first frame
+
+P0 check 2 (from the spike's closing review): prove that the OpenGL debug
+callback fires in a debug-context run.
+---
+ apps/OpenSpace/main.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index f18b8be..d06291f 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -630,6 +630,26 @@ namespace frametiming {
+     }
+ 
+     void frameStart() {
++        // Port dev hook (P0 check 2), on the first frame: log the context flags, and with
++        // OSMAC_GL_PROVOKE_ERROR=1 make one deliberate GL error, to prove that the debug
++        // callback fires in a debug-context run. glEnable with an invalid enum raises
++        // GL_INVALID_ENUM and changes nothing else
++        static bool devFirst = true;
++        if (devFirst) {
++            devFirst = false;
++            GLint flags = 0;
++            glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
++            LINFOC("Spike", std::format(
++                "[spike] GL_CONTEXT_FLAGS=0x{:x} debug={}", flags,
++                (flags & static_cast<GLint>(GL_CONTEXT_FLAG_DEBUG_BIT)) != 0
++            ));
++            if (const char* e = std::getenv("OSMAC_GL_PROVOKE_ERROR"); e && *e == '1') {
++                LINFOC("Spike", "[spike] provoking GL_INVALID_ENUM with glEnable(0xBEEF)");
++                glEnable(static_cast<GLenum>(0xBEEF));
++                const GLenum err = glGetError();
++                LINFOC("Spike", std::format("[spike] glGetError after provocation: 0x{:x}", static_cast<unsigned int>(err)));
++            }
++        }
+         if (!logPath()) {
+             return;
+         }
+-- 
+2.54.0 (Apple Git-157)
+

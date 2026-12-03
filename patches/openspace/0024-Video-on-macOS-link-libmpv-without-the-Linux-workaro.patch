@@ -1,0 +1,47 @@
+From 7ac43f4a608e3e4da880a3fcd9e4eb3e2661d3d7 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 16:48:22 -0500
+Subject: [PATCH 24/24] Video on macOS: link libmpv without the Linux
+ workarounds
+
+The macOS libmpv (built by the port without Lua and Vulkan) needs neither Vulkan::Vulkan
+nor --exclude-libs, which Apple's linker does not have.
+---
+ modules/video/CMakeLists.txt | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/modules/video/CMakeLists.txt b/modules/video/CMakeLists.txt
+index 3bfe578..e0ad2f2 100644
+--- a/modules/video/CMakeLists.txt
++++ b/modules/video/CMakeLists.txt
+@@ -99,14 +99,19 @@ if (WIN32)
+   target_link_libraries(openspace-module-video PUBLIC libmpv libopenh264)
+ else (WIN32)
+   find_package(Libmpv REQUIRED)
+-  # For some reason libmpv on Ubuntu doesn't link if Vulkan is not included too
+-  find_package(Vulkan REQUIRED)
+-
+   target_include_directories(openspace-module-video SYSTEM PRIVATE ${Libmpv_INCLUDE_DIRS})
+-  target_link_libraries(openspace-module-video PRIVATE ${Libmpv_LIBRARIES} Vulkan::Vulkan)
+-  # libmpv uses its own Lua (LuaJIT) for its internal scripts. Without this, the linker
+-  # exports the Lua symbols of our statically linked Lua from the executable, libmpv binds
+-  # to those instead, and crashes as soon as it runs a script
+-  target_link_options(openspace-module-video PUBLIC "LINKER:--exclude-libs,ALL")
++  if (APPLE)
++    # The macOS libmpv is built without Lua and without Vulkan, and Apple's linker has no
++    # --exclude-libs; neither of the two workarounds below applies
++    target_link_libraries(openspace-module-video PRIVATE ${Libmpv_LIBRARIES})
++  else ()
++    # For some reason libmpv on Ubuntu doesn't link if Vulkan is not included too
++    find_package(Vulkan REQUIRED)
++    target_link_libraries(openspace-module-video PRIVATE ${Libmpv_LIBRARIES} Vulkan::Vulkan)
++    # libmpv uses its own Lua (LuaJIT) for its internal scripts. Without this, the linker
++    # exports the Lua symbols of our statically linked Lua from the executable, libmpv
++    # binds to those instead, and crashes as soon as it runs a script
++    target_link_options(openspace-module-video PUBLIC "LINKER:--exclude-libs,ALL")
++  endif ()
+   mark_as_advanced(LIBMPV_CONFIG Libmpv_INCLUDE_DIRS Libmpv_LIBRARIES)
+ endif () # WIN32
+-- 
+2.54.0 (Apple Git-157)
+

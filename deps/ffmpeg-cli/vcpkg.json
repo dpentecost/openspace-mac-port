@@ -1,0 +1,13 @@
+{
+  "name": "osmac-ffmpeg-cli",
+  "version-string": "1",
+  "description": "The ffmpeg and ffprobe programs for P4's encoding (scripts/p4/encode.sh), built by scripts/p4/build-ffmpeg-cli.sh into work/build/ffmpeg-cli. LGPL only: no gpl, version3 or nonfree feature (Dave, 13 and 19 Nov: hardware HEVC by VideoToolbox, no x265). A separate manifest, so libmpv's ffmpeg (deps/mpv) is unchanged.",
+  "builtin-baseline": "04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": ["ffmpeg", "ffprobe", "avcodec", "avfilter", "avformat", "swresample", "swscale", "zlib"]
+    }
+  ]
+}

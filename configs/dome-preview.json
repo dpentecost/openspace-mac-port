@@ -1,0 +1,80 @@
+{
+  "version": 2,
+  "masteraddress": "localhost",
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "windows": [
+        {
+          "name": "OpenSpace",
+          "fullscreen": false,
+          "stereo": "none",
+          "size": {
+            "x": 1000,
+            "y": 1000
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "FisheyeProjection",
+                "fov": 180.0,
+                "quality": "1k",
+                "orientation": {
+                  "pitch": -20.0,
+                  "yaw": 0.0,
+                  "roll": 0.0
+                },
+                "background": {
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0,
+                  "a": 1.0
+                }
+              }
+            }
+          ],
+          "res": {
+            "x": 2048,
+            "y": 2048
+          },
+          "pos": {
+            "x": -1019,
+            "y": -1040
+          },
+          "letterbox": true
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.06,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port: dome preview for authoring. 2048x2048 fisheye, 180 degrees, 1k cube faces, in a 1000x1000-point window centred on the LG (layout of 13 Nov 2026), vsync on. Nominal tilted dome (Dave, 14 Nov): the dome centre is aimed 70 degrees above the camera's forward view (orientation pitch -20; pitch -90 is the untilted dome with the forward view at the centre), so the view ahead sits low in front of the audience. Set the student dome's real tilt and field of view here once known (spec open point 3). P3b: letterbox (SGCT patch 0009): the master is drawn square and centred, black around it, and a windowed window keeps its square shape; background black (level 0), so a projector shows no grey outside the circle.",
+    "license": "MIT License",
+    "name": "Dome preview (LG)",
+    "version": "1.0"
+  },
+  "settings": {
+    "display": {
+      "swapinterval": 1
+    }
+  }
+}

@@ -1,0 +1,15 @@
+diff --git a/support/cmake/sgctConfig.cmake.in b/support/cmake/sgctConfig.cmake.in
+index 6abde631..2048acfe 100644
+--- a/support/cmake/sgctConfig.cmake.in
++++ b/support/cmake/sgctConfig.cmake.in
+@@ -41,7 +41,9 @@ if (WIN32)
+   find_dependency(Vulkan)
+ else ()
+   find_dependency(Threads)
+-  find_dependency(X11)
++  if (NOT APPLE) # OpenSpace Mac spike: no X11 on macOS (matches patch 0006)
++    find_dependency(X11)
++  endif ()
+ endif ()
+ 
+ # Quoted so that an option left undefined on this platform evaluates to false

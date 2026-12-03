@@ -1,0 +1,107 @@
+From 5ba2689ea1e7669240c45e4a17a6c484120402ee Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Mon, 16 Nov 2026 01:49:24 -0500
+Subject: [PATCH 5/9] dev: OSMAC_GLOBE_CHUNK_LOG=1 logs the chunks each globe
+ draws
+
+About once a second per globe: views drawn, chunks rendered globally and locally, and their count by level. For counting chunks per cube face against the flat view (OpenSpace macOS port, P2b task 2). Developer set only.
+---
+ modules/globebrowsing/src/renderableglobe.cpp | 48 +++++++++++++++++++
+ modules/globebrowsing/src/renderableglobe.h   |  8 ++++
+ 2 files changed, 56 insertions(+)
+
+diff --git a/modules/globebrowsing/src/renderableglobe.cpp b/modules/globebrowsing/src/renderableglobe.cpp
+index 1deec1f..d476c60 100644
+--- a/modules/globebrowsing/src/renderableglobe.cpp
++++ b/modules/globebrowsing/src/renderableglobe.cpp
+@@ -24,6 +24,11 @@
+ 
+ #include <modules/globebrowsing/src/renderableglobe.h>
+ 
++#include <array>
++#include <chrono>
++#include <cstdlib>
++#include <string_view>
++
+ #include <modules/debugging/rendering/debugrenderer.h>
+ #include <modules/globebrowsing/src/basictypes.h>
+ #include <modules/globebrowsing/src/layer.h>
+@@ -1487,6 +1492,49 @@ void RenderableGlobe::renderChunks(const RenderData& data, bool renderGeomOnly)
+         _traversalMemory
+     );
+ 
++    // Dev (OpenSpace macOS port, P2b task 2): OSMAC_GLOBE_CHUNK_LOG=1 logs, about once
++    // a second, the views drawn and the chunks drawn in them (global, local, and by level)
++    {
++        static const bool chunkLog = []() {
++            const char* v = std::getenv("OSMAC_GLOBE_CHUNK_LOG");
++            return v && std::string_view(v) == "1";
++        }();
++        if (chunkLog && !renderGeomOnly) {
++            _chunkLogViews++;
++            _chunkLogGlobal += globalCount;
++            _chunkLogLocal += localCount;
++            for (int i = 0; i < globalCount; i++) {
++                _chunkLogLevels[std::min(
++                    static_cast<int>(_globalChunkBuffer[i]->tileIndex.level), 23
++                )]++;
++            }
++            for (int i = 0; i < localCount; i++) {
++                _chunkLogLevels[std::min(
++                    static_cast<int>(_localChunkBuffer[i]->tileIndex.level), 23
++                )]++;
++            }
++            const auto now = std::chrono::steady_clock::now();
++            if (now - _chunkLogTime > std::chrono::seconds(1)) {
++                std::string lv;
++                for (int l = 0; l < 24; l++) {
++                    if (_chunkLogLevels[l]) {
++                        lv += std::format(" L{}:{}", l, _chunkLogLevels[l]);
++                    }
++                }
++                LINFO(std::format(
++                    "[chunks] {} views={} global={} local={} levels:{}",
++                    owner() ? owner()->identifier() : identifier(), _chunkLogViews,
++                    _chunkLogGlobal, _chunkLogLocal, lv
++                ));
++                _chunkLogViews = 0;
++                _chunkLogGlobal = 0;
++                _chunkLogLocal = 0;
++                _chunkLogLevels.fill(0);
++                _chunkLogTime = now;
++            }
++        }
++    }
++
+     // Render all chunks that want to be rendered globally
+     _globalRenderer.program->activate();
+     for (int i = 0; i < globalCount; i++) {
+diff --git a/modules/globebrowsing/src/renderableglobe.h b/modules/globebrowsing/src/renderableglobe.h
+index 18dac91..dbdb1c9 100644
+--- a/modules/globebrowsing/src/renderableglobe.h
++++ b/modules/globebrowsing/src/renderableglobe.h
+@@ -49,6 +49,7 @@
+ #include <openspace/util/ellipsoid.h>
+ #include <array>
+ #include <cstdint>
++#include <chrono>
+ #include <memory>
+ 
+ #include <map>
+@@ -276,6 +277,13 @@ private:
+     std::vector<const Chunk*> _localChunkBuffer;
+     std::vector<const Chunk*> _traversalMemory;
+ 
++    // OSMAC_GLOBE_CHUNK_LOG (dev, P2b task 2)
++    int64_t _chunkLogViews = 0;
++    int64_t _chunkLogGlobal = 0;
++    int64_t _chunkLogLocal = 0;
++    std::array<int64_t, 24> _chunkLogLevels = {};
++    std::chrono::steady_clock::time_point _chunkLogTime;
++
+     Chunk _leftRoot;  // Covers all negative longitudes
+     Chunk _rightRoot; // Covers all positive longitudes
+ 
+-- 
+2.54.0 (Apple Git-157)
+

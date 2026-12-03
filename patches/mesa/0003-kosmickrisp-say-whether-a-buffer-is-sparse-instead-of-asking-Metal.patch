@@ -1,0 +1,121 @@
+From 8634257b7ffce12e64ee181fd6c950ad745f80d6 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 2 Dec 2026 10:34:11 -0500
+Subject: [PATCH] kosmickrisp: say whether a buffer is sparse instead of asking
+ Metal
+
+mtl_new_texture_with_descriptor_linear asked the buffer for sparseBufferTier,
+guarded by respondsToSelector:. On an M2 with macOS 26.6.2 the selector is
+declared, so the guard answers YES, but the buffer's class does not implement
+it, and -[_MTLResource sparseBufferTier] throws (unrecognized selector,
+EXC_BREAKPOINT). OpenSpace hit it on its first text draw, through Zink's
+polygon-stipple texture (a linear image). An M5 with macOS 27.0 implements it.
+
+KosmicKrisp makes sparse buffers in one place, mtl_new_sparse_buffer, for
+buffers created with VK_BUFFER_CREATE_SPARSE_BINDING_BIT. The callers now pass
+that fact: a buffer view passes the buffer's sparse-binding flag; a linear
+image passes false, as device memory comes from ordinary heaps (kk_bo.c).
+The Metal query is gone.
+
+OpenSpace macOS port, P6b (patches/mesa/0003).
+---
+ src/kosmickrisp/bridge/mtl_buffer.h       | 8 +++++++-
+ src/kosmickrisp/bridge/mtl_buffer.m       | 5 ++---
+ src/kosmickrisp/bridge/stubs/mtl_buffer.c | 2 +-
+ src/kosmickrisp/vulkan/kk_buffer_view.c   | 3 ++-
+ src/kosmickrisp/vulkan/kk_image.c         | 3 ++-
+ 5 files changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/src/kosmickrisp/bridge/mtl_buffer.h b/src/kosmickrisp/bridge/mtl_buffer.h
+index fc8cd21..0be5566 100644
+--- a/src/kosmickrisp/bridge/mtl_buffer.h
++++ b/src/kosmickrisp/bridge/mtl_buffer.h
+@@ -10,6 +10,7 @@
+ #include "mtl_types.h"
+ 
+ #include <inttypes.h>
++#include <stdbool.h>
+ 
+ struct kk_image_layout;
+ 
+@@ -20,7 +21,12 @@ uint64_t mtl_buffer_get_gpu_address(mtl_buffer *buffer);
+ void *mtl_get_contents(mtl_buffer *buffer);
+ 
+ /* Allocation from buffer */
++/* sparse: the buffer was made by mtl_new_sparse_buffer. The caller says so instead of
++ * Metal being asked: on macOS 26.6 (M2) -[MTLBuffer sparseBufferTier] is declared, so
++ * respondsToSelector: answers YES, but the buffer class does not implement it and the
++ * base class's stub throws (OpenSpace macOS port, P6b). */
+ mtl_texture *mtl_new_texture_with_descriptor_linear(
+-   mtl_buffer *buffer, const struct kk_image_layout *layout, uint64_t offset);
++   mtl_buffer *buffer, const struct kk_image_layout *layout, uint64_t offset,
++   bool sparse);
+ 
+ #endif /* MTL_BUFFER_H */
+\ No newline at end of file
+diff --git a/src/kosmickrisp/bridge/mtl_buffer.m b/src/kosmickrisp/bridge/mtl_buffer.m
+index 5bbeb94..c2753f7 100644
+--- a/src/kosmickrisp/bridge/mtl_buffer.m
++++ b/src/kosmickrisp/bridge/mtl_buffer.m
+@@ -64,14 +64,13 @@
+ mtl_texture *
+ mtl_new_texture_with_descriptor_linear(mtl_buffer *buffer,
+                                        const struct kk_image_layout *layout,
+-                                       uint64_t offset)
++                                       uint64_t offset, bool sparse)
+ {
+    @autoreleasepool {
+       id<MTLBuffer> buf = (id<MTLBuffer>)buffer;
+       MTLTextureDescriptor *descriptor = [mtl_new_texture_descriptor(layout) autorelease];
+       descriptor.resourceOptions = buf.resourceOptions;
+-      if ([buf respondsToSelector:@selector(sparseBufferTier)] &&
+-          buf.sparseBufferTier != MTLBufferSparseTierNone)
++      if (sparse)
+          descriptor.placementSparsePageSize = MTLSparsePageSize64;
+       id<MTLTexture> texture = [buf newTextureWithDescriptor:descriptor offset:offset bytesPerRow:layout->linear_stride_B];
+ 
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_buffer.c b/src/kosmickrisp/bridge/stubs/mtl_buffer.c
+index ee98a5c..5a990f3 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_buffer.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_buffer.c
+@@ -27,7 +27,7 @@ mtl_get_contents(mtl_buffer *buffer)
+ mtl_texture *
+ mtl_new_texture_with_descriptor_linear(mtl_buffer *buffer,
+                                        const struct kk_image_layout *layout,
+-                                       uint64_t offset)
++                                       uint64_t offset, bool sparse)
+ {
+    return NULL;
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index 8e4fcf1..eea3e9e 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -125,7 +125,8 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+    };
+    view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
+       buffer->metal.handle, &layout,
+-      kk_buffer_mtl_offset(buffer, aligned_offset_B));
++      kk_buffer_mtl_offset(buffer, aligned_offset_B),
++      (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) != 0);
+    if (!view->mtl_texel_buffer_handle) {
+       vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
+       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index d3beacf..497dc1b 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -1139,8 +1139,9 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
+ 
+    /* Linear textures in Metal need to be allocated through a buffer... */
+    if (plane->layout.linear)
++      /* device memory comes from ordinary heaps (kk_bo.c), never sparse */
+       return mtl_new_texture_with_descriptor_linear(plane->mem->bo->map, layout,
+-                                                    mem_offset_B);
++                                                    mem_offset_B, false);
+ 
+    return mtl_new_texture_with_descriptor(plane->mem->bo->mtl_handle, layout,
+                                           mem_offset_B);
+-- 
+2.54.0 (Apple Git-157)
+

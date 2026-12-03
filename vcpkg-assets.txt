@@ -1,0 +1,11 @@
+# vcpkg asset cache: files fetched before vcpkg runs, from the first URL that works, and
+# checked against the port's SHA-512. vcpkg then reads them from work/build/vcpkg-assets
+# (X_VCPKG_ASSET_SOURCES), so one unreachable site does not stop a clean build.
+# Format: <sha512> <file name> <url> [<fallback url> ...]
+#
+# lua 5.5.1 (vcpkg port at the pinned baseline): www.lua.org resets HTTPS connections from
+# some networks (P0 report); fallback is Lua's official mirror at PUC-Rio.
+1c8cb3d7194732d7685f80a30e0804cb24dc6aee1f8d1383bb9fd5d0699b84c70b823e686555dfa8fd61a32f32c0c687a8419ff4aa285f39d4f3bf3d5cd635c0 lua-5.5.1.tar.gz https://www.lua.org/ftp/lua-5.5.1.tar.gz https://www.tecgraf.puc-rio.br/lua/mirror/ftp/lua-5.5.1.tar.gz
+# Not a vcpkg asset: Node.js for the WebGui module's server process (P1a). nodejs.org's
+# SHASUMS256.txt gives SHA-256 92eb58f5...10fed02, which the module's CMake checks again.
+1bd55faae07db4201630db2d41ba2eef0c30be4463e03a6f00dace6bf3013ca3d8a9406e645bc6731f150fe7e136a059c5c36acf9a76a6e8f24210b3850062d8 node-v22.15.0-darwin-arm64.tar.gz https://nodejs.org/dist/v22.15.0/node-v22.15.0-darwin-arm64.tar.gz

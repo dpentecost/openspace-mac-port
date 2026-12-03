@@ -1,0 +1,350 @@
+From 07f084714f431335dacc4c43320ee37d3ce1c14a Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 23:25:06 -0500
+Subject: [PATCH] WebBrowser on macOS: CEF framework and helpers beside a plain
+ executable
+
+OpenSpace on macOS is a plain executable in bin/, not an app bundle. CEF's framework and
+its five helper apps (Chromium launches them by exact name: '<base> Helper', '(Alerts)',
+'(GPU)', '(Plugin)', '(Renderer)') go to bin/Frameworks, where each helper's
+LoadInHelper finds the framework. CefHost loads the framework at run time before any
+CEF call, and sets framework_dir_path, main_bundle_path and the subprocess path; the
+cache goes to bin/cefcache, not into the helper bundle (that broke its signature).
+Helpers and framework are signed ad hoc as whole bundles after the build.
+
+Also fixed in the module's macOS code: helper OUTPUT_NAME was the literal string
+'<target>_OUTPUT_NAME'; the wrapper's precompiled header (C++) clashed with its
+Objective-C++ source; a FORCEd CMAKE_OSX_DEPLOYMENT_TARGET of 13.3 changed the whole
+build; COPY_MACOSX_RESOURCES no longer exists in CEF 127.
+---
+ modules/webbrowser/CMakeLists.txt             | 94 ++++++++++++++-----
+ .../webbrowser/cmake/webbrowser_helpers.cmake | 61 ++----------
+ modules/webbrowser/src/cefhost.cpp            | 34 +++++++
+ modules/webbrowser/webbrowsermodule.cpp       | 11 ++-
+ 4 files changed, 123 insertions(+), 77 deletions(-)
+
+diff --git a/modules/webbrowser/CMakeLists.txt b/modules/webbrowser/CMakeLists.txt
+index abe47bd..8e5ad4b 100644
+--- a/modules/webbrowser/CMakeLists.txt
++++ b/modules/webbrowser/CMakeLists.txt
+@@ -32,7 +32,8 @@ set(WEBBROWSER_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR} CACHE INTERNAL "WEBBROWSE
+ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64")
+   set(PROJECT_ARCH "arm64") # For macOS on ARM64
+   if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+-    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum OS X deployment version" FORCE) # check if this solves no type named 'in_place_t'
++    # The macOS port does not force a deployment target here: a FORCEd cache value
++    # changed it for the whole build (every target recompiled against 13.3)
+     set(CMAKE_CXX_STANDARD 20)
+     set(CMAKE_CXX_STANDARD_REQUIRED ON)
+   endif ()
+@@ -135,18 +136,22 @@ elseif (UNIX)
+   )
+ endif ()
+ 
+-target_precompile_headers(libcef_dll_wrapper PRIVATE
+-  [["include/cef_client.h"]]
+-  [["include/capi/cef_browser_capi.h"]]
+-  [["include/capi/cef_client_capi.h"]]
+-  [["include/cef_client.h"]]
+-  [["include/capi/cef_base_capi.h"]]
+-  [["include/cef_render_handler.h"]]
+-  <string>
+-  <sstream>
+-  <istream>
+-  <ostream>
+-)
++if (NOT APPLE)
++  # On macOS the wrapper has Objective-C++ sources (cef_library_loader_mac.mm), which
++  # cannot use a precompiled header built as C++
++  target_precompile_headers(libcef_dll_wrapper PRIVATE
++    [["include/cef_client.h"]]
++    [["include/capi/cef_browser_capi.h"]]
++    [["include/capi/cef_client_capi.h"]]
++    [["include/cef_client.h"]]
++    [["include/capi/cef_base_capi.h"]]
++    [["include/cef_render_handler.h"]]
++    <string>
++    <sstream>
++    <istream>
++    <ostream>
++  )
++endif ()
+ 
+ if (WIN32)
+   target_precompile_headers(libcef_dll_wrapper PRIVATE
+@@ -222,30 +227,62 @@ list(APPEND Targets ${CEF_HELPER_TARGET} ${CEF_HELPER_TARGET_GPU} ${CEF_HELPER_T
+ 
+ 
+ if (OS_MACOSX)
++  # macOS: Chromium starts its sub-processes as app bundles named "<base> Helper<suffix>"
++  # beside each other, and each helper loads the CEF framework from three folders up
++  # (CefScopedLibraryLoader::LoadInHelper). OpenSpace itself is a plain executable in
++  # bin/, so the helpers and the framework go to bin/Frameworks (see
++  # run_cef_macosx_config); CefHost points CEF there.
+   add_logical_target("cef_sandbox_lib" "${CEF_SANDBOX_LIB_DEBUG}" "${CEF_SANDBOX_LIB_RELEASE}")
+-  foreach(target IN LISTS Targets)
+-    # Helper executable target.
++  set(CEF_MAC_FRAMEWORKS_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Frameworks"
++    CACHE INTERNAL "CEF_MAC_FRAMEWORKS_DIR")
++  # name suffix : target suffix : bundle identifier suffix, as CEF's own CMake has them
++  set(HELPER_SUFFIXES "::" " (Alerts):_Alerts:.alerts" " (GPU):_GPU:.gpu"
++    " (Plugin):_Plugin:.plugin" " (Renderer):_Renderer:.renderer")
++  set(HELPER_TARGETS "")
++  foreach(suffixes IN LISTS HELPER_SUFFIXES)
++    string(REPLACE ":" ";" suffixes "${suffixes}")
++    list(GET suffixes 0 name_suffix)
++    list(GET suffixes 1 target_suffix)
++    list(GET suffixes 2 plist_suffix)
++    set(target "${CEF_HELPER_TARGET}${target_suffix}")
++    set(output_name "${CEF_HELPER_TARGET_OUTPUT_NAME}${name_suffix}")
++    list(APPEND HELPER_TARGETS ${target})
++
++    # The helper's Info.plist, with its name and bundle identifier
++    set(plist "${CMAKE_CURRENT_BINARY_DIR}/helper-Info${plist_suffix}.plist")
++    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/mac/helper-Info.plist" plist_content)
++    string(REPLACE "\${EXECUTABLE_NAME}" "${output_name}" plist_content "${plist_content}")
++    string(REPLACE "\${PRODUCT_NAME}" "${output_name}" plist_content "${plist_content}")
++    string(REPLACE "org.cef.cefsimple.helper" "org.openspaceproject.helper${plist_suffix}"
++      plist_content "${plist_content}")
++    file(WRITE "${plist}" "${plist_content}")
++
+     add_executable(${target} MACOSX_BUNDLE ${WEBBROWSER_HELPER_SOURCES})
+     set_executable_target_properties(${target})
+-    # add_cef_logical_target("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
+     add_dependencies(${target} libcef_dll_wrapper)
+     target_link_libraries(${target} PRIVATE libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+     set_target_properties(${target} PROPERTIES
+-      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/mac/helper-Info.plist
+-      OUTPUT_NAME "${target}_OUTPUT_NAME"
++      MACOSX_BUNDLE_INFO_PLIST "${plist}"
++      OUTPUT_NAME "${output_name}"
++      RUNTIME_OUTPUT_DIRECTORY "${CEF_MAC_FRAMEWORKS_DIR}"
++      FOLDER "support"
+     )
+-
+     target_compile_options(${target} PRIVATE -Wno-deprecated-declarations)
+-    target_compile_options(libcef_dll_wrapper PRIVATE -Wno-deprecated-declarations)
+-
+     if (USE_SANDBOX)
+-      # Logical target used to link the cef_sandbox library.
+       target_link_libraries(${target} PRIVATE cef_sandbox_lib)
+     endif ()
++    # The linker signs only the executable; sign the whole bundle (ad hoc), or macOS
++    # reports the signature as incomplete ("code has no resources but signature
++    # indicates they must be present")
++    add_custom_command(
++      TARGET ${target}
++      POST_BUILD
++      COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:${target}>"
++      VERBATIM
++    )
+   endforeach()
+-
+-  set_target_properties(${CEF_HELPER_TARGET_GPU} PROPERTIES FOLDER "support")
+-  set_target_properties(${CEF_HELPER_TARGET_RENDERER} PROPERTIES FOLDER "support")
++  target_compile_options(libcef_dll_wrapper PRIVATE -Wno-deprecated-declarations)
++  set(CEF_MAC_HELPER_TARGETS ${HELPER_TARGETS} CACHE INTERNAL "CEF_MAC_HELPER_TARGETS")
+ else ()
+   message(STATUS "Setting up WebBrowser CEF helper executable: ${CEF_HELPER_TARGET}")
+   add_executable(${CEF_HELPER_TARGET} ${WEBBROWSER_HELPER_SOURCES})
+@@ -322,6 +359,13 @@ set_openspace_compile_settings(libcef_dll_wrapper)
+ 
+ target_include_directories(${webbrowser_module} SYSTEM PUBLIC ${CEF_ROOT})
+ 
++if (OS_MACOSX)
++  # Where CefHost finds the CEF framework and the helper apps (see the helpers above)
++  target_compile_definitions(${webbrowser_module} PRIVATE
++    "OPENSPACE_CEF_MAC_FRAMEWORKS_DIR=\"${CEF_MAC_FRAMEWORKS_DIR}\""
++  )
++endif ()
++
+ set_modules_dependency_on_cef_libraries(${webbrowser_module})
+ 
+ set(deps "")
+diff --git a/modules/webbrowser/cmake/webbrowser_helpers.cmake b/modules/webbrowser/cmake/webbrowser_helpers.cmake
+index 811d2f4..1c26ecb 100644
+--- a/modules/webbrowser/cmake/webbrowser_helpers.cmake
++++ b/modules/webbrowser/cmake/webbrowser_helpers.cmake
+@@ -58,63 +58,22 @@ function(run_cef_platform_config cef_root cef_target module_path)
+ endfunction ()
+ 
+ function(run_cef_macosx_config CEF_ROOT module_path)
+-  if (${CMAKE_GENERATOR} STREQUAL "Ninja" OR ${CMAKE_GENERATOR} STREQUAL "Unix Makefiles")
+-    set(CEF_OUTPUT_PREFIX "")
+-  else ()
+-    set(CEF_OUTPUT_PREFIX "$<CONFIG>/")
+-  endif ()
+-
+-  set(CEF_FINAL_APP "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${CEF_OUTPUT_PREFIX}${CEF_TARGET}.app")
+-  set(CEF_INTERMEDIATE_HELPER_APP "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${CEF_OUTPUT_PREFIX}${CEF_HELPER_TARGET}.app")
+-  set(CEF_INTERMEDIATE_HELPER_APP_GPU "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${CEF_OUTPUT_PREFIX}${CEF_HELPER_TARGET_GPU}.app")
+-  set(CEF_INTERMEDIATE_HELPER_APP_RENDERER "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${CEF_OUTPUT_PREFIX}${CEF_HELPER_TARGET_RENDERER}.app")
+-
+-  set(CEF_FINAL_HELPER_APP "${CEF_FINAL_APP}/Contents/Frameworks/${CEF_HELPER_TARGET}.app")
+-  set(CEF_FINAL_HELPER_APP_GPU "${CEF_FINAL_APP}/Contents/Frameworks/${CEF_HELPER_TARGET_GPU}.app")
+-  set(CEF_FINAL_HELPER_APP_RENDERER "${CEF_FINAL_APP}/Contents/Frameworks/${CEF_HELPER_TARGET_RENDERER}.app")
+-  set(CEF_FRAMEWORK_LOCATION "${CEF_BINARY_DIR}/Chromium Embedded Framework.framework")
+-  set(CEF_FRAMEWORK_FINAL_LOCATION "${CEF_FINAL_APP}/Contents/Frameworks/Chromium Embedded Framework.framework")
+-
+-  add_dependencies(${CEF_TARGET} libcef_dll_wrapper "${CEF_HELPER_TARGET}" "${CEF_HELPER_TARGET_GPU}" "${CEF_HELPER_TARGET_RENDERER}")
+-
+-  # target_link_libraries(${CEF_TARGET} PUBLIC libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
++  # macOS: OpenSpace is a plain executable in bin/, not an app bundle. CEF's framework
++  # and the helper apps (built into the same folder, see the module's CMakeLists.txt)
++  # live in bin/Frameworks; CefHost loads the framework at run time and points CEF at it
++  # (framework_dir_path, main_bundle_path, browser_subprocess_path)
++  add_dependencies(${CEF_TARGET} libcef_dll_wrapper ${CEF_MAC_HELPER_TARGETS})
+   target_link_libraries(${CEF_TARGET} PUBLIC libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+-  set_target_properties(${CEF_TARGET} PROPERTIES
+-    RESOURCE "${WEBBROWSER_RESOURCES_SRCS}"
+-    MACOSX_BUNDLE_INFO_PLIST ${module_path}/mac/Info.plist
+-  )
+-
+-  # Copy files into the main app bundle.
++  set(framework "Chromium Embedded Framework.framework")
+   add_custom_command(
+     TARGET ${CEF_TARGET}
+     POST_BUILD
+-    # Copy the helper app bundle into the Frameworks directory.
+-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CEF_INTERMEDIATE_HELPER_APP}" "${CEF_FINAL_HELPER_APP}"
+-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CEF_INTERMEDIATE_HELPER_APP_GPU}" "${CEF_FINAL_HELPER_APP_GPU}"
+-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CEF_INTERMEDIATE_HELPER_APP_RENDERER}" "${CEF_FINAL_HELPER_APP_RENDERER}"
+-    # Copy the CEF framework into the Frameworks directory.
+-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CEF_FRAMEWORK_LOCATION}" "${CEF_FRAMEWORK_FINAL_LOCATION}"
++    COMMAND ${CMAKE_COMMAND} -E copy_directory
++      "${CEF_BINARY_DIR}/${framework}" "${CEF_MAC_FRAMEWORKS_DIR}/${framework}"
++    # Ad hoc signature over the whole framework, as for the helpers
++    COMMAND codesign --force --sign - "${CEF_MAC_FRAMEWORKS_DIR}/${framework}"
+     VERBATIM
+   )
+-
+-  # copy dynamic libraries to bundle
+-  file(GLOB LIBRARIES_TO_COPY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/*.dylib")
+-  foreach (lib_file ${LIBRARIES_TO_COPY})
+-    get_filename_component(file_name "${lib_file}" NAME)
+-    add_custom_command(
+-      TARGET ${CEF_TARGET} POST_BUILD
+-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+-      "${lib_file}"
+-      "${CEF_FINAL_APP}/Contents/${file_name}"
+-    )
+-  endforeach ()
+-
+-  if (NOT ${CMAKE_GENERATOR} STREQUAL "Xcode")
+-    # Manually process and copy over resource files.
+-    # The Xcode generator handles this via the set_target_properties RESOURCE directive.
+-    set(PREFIXES "mac/")  # Remove these prefixes from input file paths.
+-    COPY_MACOSX_RESOURCES("${WEBBROWSER_RESOURCES_SOURCES}" "${PREFIXES}" "${CEF_TARGET}" "${module_path}" "${CEF_FINAL_APP}")
+-  endif ()
+ endfunction ()
+ 
+ function(run_cef_windows_config CEF_TARGET CEF_ROOT MODULE_PATH)
+diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
+index 3963077..92ee3b1 100644
+--- a/modules/webbrowser/src/cefhost.cpp
++++ b/modules/webbrowser/src/cefhost.cpp
+@@ -31,6 +31,9 @@
+ #include <openspace/misc/exception.h>
+ #include <openspace/misc/profiling.h>
+ #include <include/cef_app.h>
++#ifdef __APPLE__
++#include <include/wrapper/cef_library_loader.h>
++#endif // __APPLE__
+ #include <filesystem>
+ #include <string_view>
+ 
+@@ -58,6 +61,19 @@ namespace openspace {
+ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging) {
+     LDEBUG("Initializing CEF...");
+ 
++#ifdef __APPLE__
++    // macOS: load the CEF framework before anything calls into it (CefString included).
++    // OpenSpace is not an app bundle, so the framework sits beside the helper apps (see
++    // the module's CMakeLists.txt) rather than in a bundle's Frameworks folder
++    const std::filesystem::path frameworks = OPENSPACE_CEF_MAC_FRAMEWORKS_DIR;
++    const std::filesystem::path framework =
++        frameworks / "Chromium Embedded Framework.framework";
++    const std::filesystem::path library = framework / "Chromium Embedded Framework";
++    if (!cef_load_library(library.string().c_str())) {
++        throw RuntimeError(std::format("Failed loading the CEF framework '{}'", library));
++    }
++#endif // __APPLE__
++
+     CefSettings settings;
+ 
+ #ifndef CEF_USE_SANDBOX
+@@ -65,18 +81,33 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+     settings.no_sandbox = 1;
+ #endif
+ 
++#ifdef __APPLE__
++    // macOS: the helper is inside an app bundle; keep the cache out of it (writing into
++    // a signed bundle breaks its signature), beside the Frameworks folder instead
++    const std::filesystem::path root = frameworks.parent_path();
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     const std::filesystem::path root =
+         std::filesystem::path(helperLocation).parent_path();
++#endif // __APPLE__
+     const std::filesystem::path cefcache = std::format("{}/cefcache", root);
+     CefString(&settings.root_cache_path).FromString(cefcache.string());
+     CefString(&settings.browser_subprocess_path).FromString(helperLocation);
+ 
++#ifdef __APPLE__
++    // macOS: tell CEF where the framework (loaded above) is; it carries its own
++    // resources and locales
++    CefString(&settings.framework_dir_path).FromString(framework.string());
++    CefString(&settings.main_bundle_path).FromString(
++        (frameworks / "OpenSpace Helper.app").string()
++    );
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     // Left unset, CEF looks for required files next to whichever libcef it was loaded
+     // from. This was an issue on AppImage packaging on Linux before where there were
+     // multiple libcef.so present
+     const std::filesystem::path resources = absPath("${BIN}");
+     CefString(&settings.resources_dir_path).FromString(resources.string());
+     CefString(&settings.locales_dir_path).FromString((resources / "locales").string());
++#endif // __APPLE__
+ 
+     settings.windowless_rendering_enabled = 1;
+ 
+@@ -108,6 +139,9 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+ 
+ CefHost::~CefHost() {
+     CefShutdown();
++#ifdef __APPLE__
++    cef_unload_library();
++#endif // __APPLE__
+ }
+ 
+ void CefHost::doMessageLoopWork() {
+diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
+index d1b3cf2..e73d9d5 100644
+--- a/modules/webbrowser/webbrowsermodule.cpp
++++ b/modules/webbrowser/webbrowsermodule.cpp
+@@ -81,13 +81,22 @@ namespace {
+     std::filesystem::path findHelperExecutable() {
+ #ifdef WIN32
+         constexpr std::string_view SubprocessPath = "OpenSpace_Helper.exe";
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++        // The helper is an app bundle beside the CEF framework (see CMakeLists.txt)
++        constexpr std::string_view SubprocessPath =
++            "OpenSpace Helper.app/Contents/MacOS/OpenSpace Helper";
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+         constexpr std::string_view SubprocessPath = "OpenSpace_Helper";
+ #endif // WIN32
+ 
++#ifdef __APPLE__
++        const std::filesystem::path execLocation =
++            std::filesystem::path(OPENSPACE_CEF_MAC_FRAMEWORKS_DIR) / SubprocessPath;
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+         const std::filesystem::path execLocation = absPath(std::format(
+             "${{BIN}}/{}", SubprocessPath
+         ));
++#endif // __APPLE__
+         if (!std::filesystem::is_regular_file(execLocation)) {
+             LERROR(std::format(
+                 "Could not find web helper executable at location: {}", execLocation
+-- 
+2.54.0 (Apple Git-157)
+

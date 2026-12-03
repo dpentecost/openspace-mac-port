@@ -1,0 +1,22 @@
+#!/bin/bash
+# Writes an ad hoc build for testing on the Air BEFORE it goes to the notary (P6b ruling: the
+# new loop). <dest>/<build-id>/: OpenSpace-adhoc.zip (the three apps, ditto), startcount.sh,
+# AIR-TEST.md (what to run), SHA256SUMS. No signing, no keychain, no credentials on the Air.
+# usage: packaging/make-air-test.sh <folder with the three ad hoc signed apps> <dest> [<build-id>]
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SRCD=$(cd "${1:?usage}" && pwd); DEST=${2:?dest}; mkdir -p "$DEST"; DEST=$(cd "$DEST" && pwd)
+COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+BID=${3:-airtest-$(date +%Y%m%d)-$COMMIT}
+T="$DEST/$BID"; [ -e "$T" ] && { echo "exists: $T" >&2; exit 1; }
+"$REPO/packaging/check-no-secrets.sh" "$SRCD"
+STAGE=$(mktemp -d)/OpenSpace-apps; mkdir -p "$STAGE"
+for a in "OpenSpace.app" "OpenSpace Desktop.app" "OpenSpace Dome.app"; do ditto "$SRCD/$a" "$STAGE/$a"; done
+mkdir -p "$T"
+ditto -c -k --keepParent "$STAGE" "$T/OpenSpace-adhoc.zip"
+cp "$REPO/packaging/startcount.sh" "$T/"
+VER=$(plutil -extract CFBundleVersion raw "$SRCD/OpenSpace.app/Contents/Info.plist")
+sed -e "s|@BID@|$BID|g" -e "s|@VER@|$VER|g" -e "s|@COMMIT@|$COMMIT|g" "$REPO/packaging/AIR-TEST.md" > "$T/AIR-TEST.md"
+( cd "$T" && find . -type f ! -name SHA256SUMS ! -name .DS_Store -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS )
+"$REPO/packaging/check-no-secrets.sh" "$T"
+echo "air test folder: $T ($(du -sh "$T" | cut -f1))"

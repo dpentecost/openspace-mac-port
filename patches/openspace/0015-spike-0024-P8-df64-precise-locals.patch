@@ -1,0 +1,273 @@
+From 2a6129eb4b30dfd7e7ab0d25451bbc4621ad3011 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 15:10:20 -0500
+Subject: [PATCH 15/15] spike 0024: P8 df64 precise locals
+
+---
+ shaders/df64.glsl | 128 +++++++++++++++++++++++-----------------------
+ 1 file changed, 64 insertions(+), 64 deletions(-)
+
+diff --git a/shaders/df64.glsl b/shaders/df64.glsl
+index f6065a807..e4f14e10e 100644
+--- a/shaders/df64.glsl
++++ b/shaders/df64.glsl
+@@ -44,18 +44,18 @@
+ // Two-sum: exact sum of two floats returned as (sum, roundingError).
+ // Satisfies: a + b == result.x + result.y exactly.
+ vec2 df64_twoSum(float a, float b) {
+-    float s = a + b;
+-    float v = s - a;
+-    float e = (a - (s - v)) + (b - v);
++    precise float s = a + b;
++    precise float v = s - a;
++    precise float e = (a - (s - v)) + (b - v);
+     return vec2(s, e);
+ }
+ 
+ // Two-diff: exact difference a - b as (diff, roundingError).
+ // Satisfies: a - b == result.x + result.y exactly.
+ vec2 df64_twoDiff(float a, float b) {
+-    float s = a - b;
+-    float v = s - a;
+-    float e = (a - (s - v)) - (b + v);
++    precise float s = a - b;
++    precise float v = s - a;
++    precise float e = (a - (s - v)) - (b + v);
+     return vec2(s, e);
+ }
+ 
+@@ -63,44 +63,44 @@ vec2 df64_twoDiff(float a, float b) {
+ // For fp32 (24-bit mantissa), split at bit 12: SPLIT = 2^12 + 1 = 4097.
+ vec2 df64_split(float a) {
+     const float C = 4097.0;
+-    float t  = C * a;
+-    float hi = t - (t - a);
+-    float lo = a - hi;
++    precise float t  = C * a;
++    precise float hi = t - (t - a);
++    precise float lo = a - hi;
+     return vec2(hi, lo);
+ }
+ 
+ // Exact product of two floats as (product, roundingError) using hardware FMA.
+ // Satisfies: a * b == result.x + result.y exactly, with zero intermediate overflow risk.
+ vec2 df64_twoProd(float a, float b) {
+-    float p = a * b;
+-    float e = fma(a, b, -p);
++    precise float p = a * b;
++    precise float e = fma(a, b, -p);
+     return vec2(p, e);
+ }
+ 
+ // Add two df64 values: a + b
+ vec2 df64_add(vec2 a, vec2 b) {
+-    vec2 s = df64_twoSum(a.x, b.x);
++    precise vec2 s = df64_twoSum(a.x, b.x);
+     s.y   += a.y + b.y;
+     return df64_twoSum(s.x, s.y);
+ }
+ 
+ // Subtract two df64 values: a - b
+ vec2 df64_sub(vec2 a, vec2 b) {
+-    vec2 s = df64_twoDiff(a.x, b.x);
++    precise vec2 s = df64_twoDiff(a.x, b.x);
+     s.y   += a.y - b.y;
+     return df64_twoSum(s.x, s.y);
+ }
+ 
+ // Multiply two df64 values: a * b
+ vec2 df64_mul(vec2 a, vec2 b) {
+-    vec2 p = df64_twoProd(a.x, b.x);
++    precise vec2 p = df64_twoProd(a.x, b.x);
+     p.y   += a.x * b.y + a.y * b.x;
+     return df64_twoSum(p.x, p.y);
+ }
+ 
+ // Multiply a df64 value by a single float: a * b
+ vec2 df64_mul_float(vec2 a, float b) {
+-    vec2 p = df64_twoProd(a.x, b);
++    precise vec2 p = df64_twoProd(a.x, b);
+     p.y   += a.y * b;
+     return df64_twoSum(p.x, p.y);
+ }
+@@ -108,19 +108,19 @@ vec2 df64_mul_float(vec2 a, float b) {
+ // Divide two df64 values: a / b
+ vec2 df64_div(vec2 a, vec2 b) {
+     if (b.x == 0.0) return vec2(0.0);
+-    float q1 = a.x / b.x;
+-    vec2  r  = df64_sub(a, df64_mul_float(b, q1));
+-    float q2 = r.x / b.x;
++    precise float q1 = a.x / b.x;
++    precise vec2  r  = df64_sub(a, df64_mul_float(b, q1));
++    precise float q2 = r.x / b.x;
+     return df64_twoSum(q1, q2);
+ }
+ 
+ // sqrt of a df64 value
+ vec2 df64_sqrt(vec2 a) {
+     if (a.x <= 0.0) return vec2(0.0);
+-    float x = inversesqrt(a.x);
+-    float y = a.x * x;
+-    vec2  ys = df64_twoProd(y, y);
+-    vec2  e  = df64_sub(a, ys);
++    precise float x = inversesqrt(a.x);
++    precise float y = a.x * x;
++    precise vec2  ys = df64_twoProd(y, y);
++    precise vec2  e  = df64_sub(a, ys);
+     return df64_twoSum(y, e.x * (x * 0.5));
+ }
+ 
+@@ -145,35 +145,35 @@ struct df64_vec4 {
+ 
+ // Subtract two df64_vec3 values: a - b
+ df64_vec3 df64_vec3_sub(df64_vec3 a, df64_vec3 b) {
+-    vec2 rx = df64_sub(vec2(a.hi.x, a.lo.x), vec2(b.hi.x, b.lo.x));
+-    vec2 ry = df64_sub(vec2(a.hi.y, a.lo.y), vec2(b.hi.y, b.lo.y));
+-    vec2 rz = df64_sub(vec2(a.hi.z, a.lo.z), vec2(b.hi.z, b.lo.z));
++    precise vec2 rx = df64_sub(vec2(a.hi.x, a.lo.x), vec2(b.hi.x, b.lo.x));
++    precise vec2 ry = df64_sub(vec2(a.hi.y, a.lo.y), vec2(b.hi.y, b.lo.y));
++    precise vec2 rz = df64_sub(vec2(a.hi.z, a.lo.z), vec2(b.hi.z, b.lo.z));
+     return df64_vec3(vec3(rx.x, ry.x, rz.x), vec3(rx.y, ry.y, rz.y));
+ }
+ 
+ // Add two df64_vec3 values: a + b
+ df64_vec3 df64_vec3_add(df64_vec3 a, df64_vec3 b) {
+-    vec2 rx = df64_add(vec2(a.hi.x, a.lo.x), vec2(b.hi.x, b.lo.x));
+-    vec2 ry = df64_add(vec2(a.hi.y, a.lo.y), vec2(b.hi.y, b.lo.y));
+-    vec2 rz = df64_add(vec2(a.hi.z, a.lo.z), vec2(b.hi.z, b.lo.z));
++    precise vec2 rx = df64_add(vec2(a.hi.x, a.lo.x), vec2(b.hi.x, b.lo.x));
++    precise vec2 ry = df64_add(vec2(a.hi.y, a.lo.y), vec2(b.hi.y, b.lo.y));
++    precise vec2 rz = df64_add(vec2(a.hi.z, a.lo.z), vec2(b.hi.z, b.lo.z));
+     return df64_vec3(vec3(rx.x, ry.x, rz.x), vec3(rx.y, ry.y, rz.y));
+ }
+ 
+ // Multiply df64_vec3 by scalar float: a * f
+ df64_vec3 df64_vec3_mul_float(df64_vec3 a, float f) {
+-    vec2 rx = df64_mul_float(vec2(a.hi.x, a.lo.x), f);
+-    vec2 ry = df64_mul_float(vec2(a.hi.y, a.lo.y), f);
+-    vec2 rz = df64_mul_float(vec2(a.hi.z, a.lo.z), f);
++    precise vec2 rx = df64_mul_float(vec2(a.hi.x, a.lo.x), f);
++    precise vec2 ry = df64_mul_float(vec2(a.hi.y, a.lo.y), f);
++    precise vec2 rz = df64_mul_float(vec2(a.hi.z, a.lo.z), f);
+     return df64_vec3(vec3(rx.x, ry.x, rz.x), vec3(rx.y, ry.y, rz.y));
+ }
+ 
+ // Euclidean length of a df64_vec3
+ float df64_vec3_length(df64_vec3 a) {
+-    vec2 x2 = df64_mul(vec2(a.hi.x, a.lo.x), vec2(a.hi.x, a.lo.x));
+-    vec2 y2 = df64_mul(vec2(a.hi.y, a.lo.y), vec2(a.hi.y, a.lo.y));
+-    vec2 z2 = df64_mul(vec2(a.hi.z, a.lo.z), vec2(a.hi.z, a.lo.z));
+-    vec2 len2 = df64_add(df64_add(x2, y2), z2);
+-    vec2 len = df64_sqrt(len2);
++    precise vec2 x2 = df64_mul(vec2(a.hi.x, a.lo.x), vec2(a.hi.x, a.lo.x));
++    precise vec2 y2 = df64_mul(vec2(a.hi.y, a.lo.y), vec2(a.hi.y, a.lo.y));
++    precise vec2 z2 = df64_mul(vec2(a.hi.z, a.lo.z), vec2(a.hi.z, a.lo.z));
++    precise vec2 len2 = df64_add(df64_add(x2, y2), z2);
++    precise vec2 len = df64_sqrt(len2);
+     return df64_toFloat(len);
+ }
+ 
+@@ -194,9 +194,9 @@ df64_vec3 df64_vec4_to_df64_vec3(df64_vec4 a) {
+ 
+ // Subtract two split vec3 values: (a_hi, a_lo) - (b_hi, b_lo) returning single-precision vec3
+ vec3 df64_vec3_sub(vec3 a_hi, vec3 a_lo, vec3 b_hi, vec3 b_lo) {
+-    vec2 rx = df64_sub(vec2(a_hi.x, a_lo.x), vec2(b_hi.x, b_lo.x));
+-    vec2 ry = df64_sub(vec2(a_hi.y, a_lo.y), vec2(b_hi.y, b_lo.y));
+-    vec2 rz = df64_sub(vec2(a_hi.z, a_lo.z), vec2(b_hi.z, b_lo.z));
++    precise vec2 rx = df64_sub(vec2(a_hi.x, a_lo.x), vec2(b_hi.x, b_lo.x));
++    precise vec2 ry = df64_sub(vec2(a_hi.y, a_lo.y), vec2(b_hi.y, b_lo.y));
++    precise vec2 rz = df64_sub(vec2(a_hi.z, a_lo.z), vec2(b_hi.z, b_lo.z));
+     return vec3(rx.x + rx.y, ry.x + ry.y, rz.x + rz.y);
+ }
+ 
+@@ -212,9 +212,9 @@ vec3 df64_vec3_sub(vec3 a, df64_vec3 b) {
+ 
+ // Add two split vec3 values: (a_hi, a_lo) + (b_hi, b_lo) returning single-precision vec3
+ vec3 df64_vec3_add(vec3 a_hi, vec3 a_lo, vec3 b_hi, vec3 b_lo) {
+-    vec2 rx = df64_add(vec2(a_hi.x, a_lo.x), vec2(b_hi.x, b_lo.x));
+-    vec2 ry = df64_add(vec2(a_hi.y, a_lo.y), vec2(b_hi.y, b_lo.y));
+-    vec2 rz = df64_add(vec2(a_hi.z, a_lo.z), vec2(b_hi.z, b_lo.z));
++    precise vec2 rx = df64_add(vec2(a_hi.x, a_lo.x), vec2(b_hi.x, b_lo.x));
++    precise vec2 ry = df64_add(vec2(a_hi.y, a_lo.y), vec2(b_hi.y, b_lo.y));
++    precise vec2 rz = df64_add(vec2(a_hi.z, a_lo.z), vec2(b_hi.z, b_lo.z));
+     return vec3(rx.x + rx.y, ry.x + ry.y, rz.x + rz.y);
+ }
+ 
+@@ -230,13 +230,13 @@ vec3 df64_vec3_add(vec3 a, df64_vec3 b) {
+ 
+ // Multiply split dmat4 by (vec3, float) returning single-precision vec4:
+ vec4 df64_mat4_mul_vec4(mat4 M_hi, mat4 M_lo, vec3 v, float w) {
+-    vec4 res = vec4(0.0);
++    precise vec4 res = vec4(0.0);
+     for (int i = 0; i < 4; ++i) {
+-        vec2 p0 = df64_mul_float(vec2(M_hi[0][i], M_lo[0][i]), v.x);
+-        vec2 p1 = df64_mul_float(vec2(M_hi[1][i], M_lo[1][i]), v.y);
+-        vec2 p2 = df64_mul_float(vec2(M_hi[2][i], M_lo[2][i]), v.z);
+-        vec2 p3 = df64_mul_float(vec2(M_hi[3][i], M_lo[3][i]), w);
+-        vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
++        precise vec2 p0 = df64_mul_float(vec2(M_hi[0][i], M_lo[0][i]), v.x);
++        precise vec2 p1 = df64_mul_float(vec2(M_hi[1][i], M_lo[1][i]), v.y);
++        precise vec2 p2 = df64_mul_float(vec2(M_hi[2][i], M_lo[2][i]), v.z);
++        precise vec2 p3 = df64_mul_float(vec2(M_hi[3][i], M_lo[3][i]), w);
++        precise vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
+         res[i] = sum.x + sum.y;
+     }
+     return res;
+@@ -249,13 +249,13 @@ vec4 df64_mat4_mul_to_vec4(mat4 M_hi, mat4 M_lo, vec4 v) {
+ 
+ // Multiply split dmat4 by single-precision vec4: M * v
+ df64_vec4 df64_mat4_mul_vec4(mat4 M_hi, mat4 M_lo, vec4 v) {
+-    df64_vec4 res;
++    precise df64_vec4 res;
+     for (int i = 0; i < 4; ++i) {
+-        vec2 p0 = df64_mul_float(vec2(M_hi[0][i], M_lo[0][i]), v.x);
+-        vec2 p1 = df64_mul_float(vec2(M_hi[1][i], M_lo[1][i]), v.y);
+-        vec2 p2 = df64_mul_float(vec2(M_hi[2][i], M_lo[2][i]), v.z);
+-        vec2 p3 = df64_mul_float(vec2(M_hi[3][i], M_lo[3][i]), v.w);
+-        vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
++        precise vec2 p0 = df64_mul_float(vec2(M_hi[0][i], M_lo[0][i]), v.x);
++        precise vec2 p1 = df64_mul_float(vec2(M_hi[1][i], M_lo[1][i]), v.y);
++        precise vec2 p2 = df64_mul_float(vec2(M_hi[2][i], M_lo[2][i]), v.z);
++        precise vec2 p3 = df64_mul_float(vec2(M_hi[3][i], M_lo[3][i]), v.w);
++        precise vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
+         res.hi[i] = sum.x;
+         res.lo[i] = sum.y;
+     }
+@@ -264,13 +264,13 @@ df64_vec4 df64_mat4_mul_vec4(mat4 M_hi, mat4 M_lo, vec4 v) {
+ 
+ // Multiply split dmat4 by df64_vec4: M * v
+ df64_vec4 df64_mat4_mul_df64_vec4(mat4 M_hi, mat4 M_lo, df64_vec4 v) {
+-    df64_vec4 res;
++    precise df64_vec4 res;
+     for (int i = 0; i < 4; ++i) {
+-        vec2 p0 = df64_mul(vec2(M_hi[0][i], M_lo[0][i]), vec2(v.hi.x, v.lo.x));
+-        vec2 p1 = df64_mul(vec2(M_hi[1][i], M_lo[1][i]), vec2(v.hi.y, v.lo.y));
+-        vec2 p2 = df64_mul(vec2(M_hi[2][i], M_lo[2][i]), vec2(v.hi.z, v.lo.z));
+-        vec2 p3 = df64_mul(vec2(M_hi[3][i], M_lo[3][i]), vec2(v.hi.w, v.lo.w));
+-        vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
++        precise vec2 p0 = df64_mul(vec2(M_hi[0][i], M_lo[0][i]), vec2(v.hi.x, v.lo.x));
++        precise vec2 p1 = df64_mul(vec2(M_hi[1][i], M_lo[1][i]), vec2(v.hi.y, v.lo.y));
++        precise vec2 p2 = df64_mul(vec2(M_hi[2][i], M_lo[2][i]), vec2(v.hi.z, v.lo.z));
++        precise vec2 p3 = df64_mul(vec2(M_hi[3][i], M_lo[3][i]), vec2(v.hi.w, v.lo.w));
++        precise vec2 sum = df64_add(df64_add(p0, p1), df64_add(p2, p3));
+         res.hi[i] = sum.x;
+         res.lo[i] = sum.y;
+     }
+@@ -279,10 +279,10 @@ df64_vec4 df64_mat4_mul_df64_vec4(mat4 M_hi, mat4 M_lo, df64_vec4 v) {
+ 
+ // Perspective projection: homogeneous coordinates to 3D Cartesian coordinates (v.xyz / v.w)
+ df64_vec3 df64_project(df64_vec4 v) {
+-    vec2 invW = df64_div(vec2(1.0, 0.0), vec2(v.hi.w, v.lo.w));
+-    vec2 x = df64_mul(vec2(v.hi.x, v.lo.x), invW);
+-    vec2 y = df64_mul(vec2(v.hi.y, v.lo.y), invW);
+-    vec2 z = df64_mul(vec2(v.hi.z, v.lo.z), invW);
++    precise vec2 invW = df64_div(vec2(1.0, 0.0), vec2(v.hi.w, v.lo.w));
++    precise vec2 x = df64_mul(vec2(v.hi.x, v.lo.x), invW);
++    precise vec2 y = df64_mul(vec2(v.hi.y, v.lo.y), invW);
++    precise vec2 z = df64_mul(vec2(v.hi.z, v.lo.z), invW);
+     return df64_vec3(vec3(x.x, y.x, z.x), vec3(x.y, y.y, z.y));
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

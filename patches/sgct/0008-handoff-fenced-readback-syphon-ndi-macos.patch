@@ -1,0 +1,1055 @@
+SGCT hand-off for the OpenSpace Mac port (P3a): one fenced readback ring feeding NDI and
+a new Syphon output; NDI and Syphon on macOS as opt-in build options. See P3a-RULING-readback.md.
+
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-11-16 21:30:10
++++ b/CMakeLists.txt	2026-11-16 21:30:10
+@@ -59,6 +59,16 @@
+   option(SGCT_ENABLE_STATIC_ANALYZER "Enable Static analyzer" OFF)
+ endif ()
+ 
++if (APPLE)
++  # Syphon is built from source by the user (its framework is not in vcpkg), and NDI is a
++  # proprietary SDK, so both are opt-in and off by default. SGCT_SYPHON_FRAMEWORK_DIR is
++  # the folder that holds Syphon.framework, SGCT_NDI_SDK_DIR the NDI SDK for Apple
++  option(SGCT_SYPHON_SUPPORT "SGCT Syphon support" OFF)
++  option(SGCT_NDI_SUPPORT "SGCT NDI Support" OFF)
++  set(SGCT_SYPHON_FRAMEWORK_DIR "" CACHE PATH "Folder that holds Syphon.framework")
++  set(SGCT_NDI_SDK_DIR "" CACHE PATH "The NDI SDK for Apple")
++endif ()
++
+ # Redirecting the output would leak into a surrounding project that vendors SGCT
+ if (PROJECT_IS_TOP_LEVEL)
+   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+diff -ruN a/ext/CMakeLists.txt b/ext/CMakeLists.txt
+--- a/ext/CMakeLists.txt	2026-11-16 21:30:10
++++ b/ext/CMakeLists.txt	2026-11-16 21:30:10
+@@ -10,6 +10,6 @@
+   add_subdirectory(scalable SYSTEM)
+ endif ()
+ 
+-if (WIN32 AND SGCT_NDI_SUPPORT)
++if ((WIN32 OR APPLE) AND SGCT_NDI_SUPPORT)
+   add_subdirectory(ndi SYSTEM)
+ endif ()
+diff -ruN a/ext/ndi/CMakeLists.txt b/ext/ndi/CMakeLists.txt
+--- a/ext/ndi/CMakeLists.txt	2026-11-16 21:30:10
++++ b/ext/ndi/CMakeLists.txt	2026-11-16 21:30:10
+@@ -12,6 +12,18 @@
+ 
+ add_library(ndi SHARED IMPORTED GLOBAL)
+ 
++if (APPLE)
++  # The SDK is not shipped with SGCT on macOS: point SGCT_NDI_SDK_DIR at the folder the
++  # "NDI SDK for Apple" installer package holds (include/, lib/macOS/libndi.dylib)
++  if (NOT EXISTS "${SGCT_NDI_SDK_DIR}/lib/macOS/libndi.dylib")
++    message(FATAL_ERROR "SGCT_NDI_SUPPORT needs SGCT_NDI_SDK_DIR (the NDI SDK for Apple)")
++  endif ()
++  target_include_directories(ndi SYSTEM INTERFACE ${SGCT_NDI_SDK_DIR}/include)
++  set_target_properties(ndi PROPERTIES IMPORTED_LOCATION ${SGCT_NDI_SDK_DIR}/lib/macOS/libndi.dylib)
++  set_target_properties(ndi PROPERTIES IMPORTED_SONAME @rpath/libndi.dylib)
++  return ()
++endif ()
++
+ target_include_directories(ndi SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+ set_target_properties(ndi PROPERTIES IMPORTED_IMPLIB ${CMAKE_CURRENT_SOURCE_DIR}/lib/Processing.NDI.Lib.x64.lib)
+ set_target_properties(ndi PROPERTIES IMPORTED_IMPLIB_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/lib/Processing.NDI.Lib.x64.lib)
+diff -ruN a/include/sgct/config.h b/include/sgct/config.h
+--- a/include/sgct/config.h	2026-11-16 21:30:11
++++ b/include/sgct/config.h	2026-11-16 21:30:11
+@@ -361,6 +361,13 @@
+         bool operator==(const NDI&) const noexcept = default;
+     };
+ 
++    struct Syphon {
++        bool enabled = true;
++        std::optional<std::string> name;
++
++        bool operator==(const Syphon&) const noexcept = default;
++    };
++
+     struct Scalable {
+         std::filesystem::path mesh;
+         std::optional<int> orthographicQuality;
+@@ -405,6 +412,7 @@
+     std::optional<StereoMode> stereo;
+     std::optional<Spout> spout;
+     std::optional<NDI> ndi;
++    std::optional<Syphon> syphon;
+     std::optional<Scalable> scalable;
+     std::optional<OpenXR> openxr;
+ 
+diff -ruN a/include/sgct/window.h b/include/sgct/window.h
+--- a/include/sgct/window.h	2026-11-16 21:30:11
++++ b/include/sgct/window.h	2026-11-16 21:30:11
+@@ -27,13 +27,8 @@
+ #include <string_view>
+ #include <vector>
+ 
+-#ifdef SGCT_HAS_NDI
+-#include <Processing.NDI.Lib.h>
+-#include <Processing.NDI.Send.h>
+-#include <Processing.NDI.Structs.h>
+-#endif // SGCT_HAS_NDI
+-
+ struct GLFWwindow;
++struct __GLsync; // OpenGL's sync object (GLsync is a pointer to it)
+ 
+ #ifdef SGCT_HAS_SPOUT
+ struct SPOUTLIBRARY;
+@@ -303,6 +298,35 @@
+     // @TODO: Remove this
+     unsigned int frameBufferTextureEye(Eye eye) const;
+ 
++    /**
++     * Counters of the readback that feeds the NDI and Syphon outputs. The final frame is
++     * copied into a ring of pixel buffers with a fence after each copy, and a buffer is
++     * only mapped once its fence has signalled, so the CPU never waits for the GPU. All
++     * counters are zero when neither output is enabled.
++     */
++    struct ReadbackStats {
++        /// Frames that went through the readback (calls of renderFBOTexture with an output)
++        uint64_t frames = 0;
++        /// Frames copied into a pixel buffer
++        uint64_t copied = 0;
++        /// Frames handed to the outputs
++        uint64_t delivered = 0;
++        /// Frames that were ready but were passed over for a newer one
++        uint64_t superseded = 0;
++        /// Frames not copied because no pixel buffer was free
++        uint64_t dropped = 0;
++        /// Age of the last delivered frame, in frames and in milliseconds
++        uint64_t lastAgeFrames = 0;
++        double lastAgeMs = 0.0;
++        /// CPU time spent in the readback in the last frame, in milliseconds
++        double lastCpuMs = 0.0;
++    };
++
++    /**
++     * \return The counters of the readback that feeds the NDI and Syphon outputs
++     */
++    const ReadbackStats& readbackStats() const;
++
+ private:
+     enum class TextureType { Color, Depth, Normal, Position };
+ 
+@@ -409,16 +433,18 @@
+     } _spout;
+ #endif // SGCT_HAS_SPOUT
+ 
+-#ifdef SGCT_HAS_NDI
+-    struct {
+-        NDIlib_send_instance_t handle = nullptr;
+-        NDIlib_video_frame_v2_t videoFrame;
+-        std::string name;
+-        std::string groups;
+-        unsigned int pingPongPbo[3] = { 0, 0, 0 };
+-        int currentFrame = 0;
+-    } _ndi;
+-#endif // SGCT_HAS_NDI
++    /// The NDI and Syphon outputs and the fenced readback ring that feeds both. Defined
++    /// in window.cpp, so that this header does not depend on which outputs are built in
++    struct HandOff;
++    std::unique_ptr<HandOff> _handOff;
++    ReadbackStats _readbackStats;
++
++    void readbackFrame();
++    void destroyReadback();
++    /// Whether the window cannot be seen at all (macOS: covered, or on a hidden Space)
++    bool isHiddenOnScreen() const;
++    /// The last frame's fence while the window is hidden and not presented (swapBuffers)
++    ::__GLsync* _hiddenFence = nullptr;
+ 
+     const unsigned int _internalColorFormat;
+ 
+diff -ruN a/sgct.schema.json b/sgct.schema.json
+--- a/sgct.schema.json	2026-11-16 21:30:11
++++ b/sgct.schema.json	2026-11-16 21:30:11
+@@ -171,6 +171,19 @@
+       "additionalProperties": false
+     },
+ 
++    "syphon": {
++      "type": "object",
++      "properties": {
++        "enabled": { "type": "boolean" },
++        "name": {
++          "type": "string",
++          "minLength": 1
++        }
++      },
++      "required": [ "enabled" ],
++      "additionalProperties": false
++    },
++
+     "cubemapprojection": {
+       "type": "object",
+       "properties": {
+@@ -488,6 +501,7 @@
+         },
+         "spout": { "$ref": "#/$defs/spout" },
+         "ndi": { "$ref": "#/$defs/ndi" },
++        "syphon": { "$ref": "#/$defs/syphon" },
+         "openxr": {
+           "type": "object",
+           "properties": {
+diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-11-16 21:30:11
++++ b/src/CMakeLists.txt	2026-11-16 21:30:11
+@@ -229,6 +229,24 @@
+     $<$<BOOL:${WIN32}>:SGCT_HAS_OPENXR_VULKAN_FALLBACK>
+ )
+ 
++if (SGCT_SYPHON_SUPPORT)
++  # A CPU-fed Syphon server (syphonserver.mm), fed by the same fenced readback as NDI
++  enable_language(OBJCXX)
++  find_library(SGCT_SYPHON_FRAMEWORK Syphon
++    PATHS ${SGCT_SYPHON_FRAMEWORK_DIR} NO_DEFAULT_PATH REQUIRED
++  )
++  target_sources(sgct PRIVATE syphonserver.mm)
++  set_source_files_properties(syphonserver.mm PROPERTIES
++    COMPILE_OPTIONS "-fobjc-arc"
++    SKIP_PRECOMPILE_HEADERS ON
++  )
++  target_compile_definitions(sgct PRIVATE SGCT_HAS_SYPHON)
++  target_link_libraries(sgct
++    PUBLIC ${SGCT_SYPHON_FRAMEWORK} "-framework Foundation" "-framework IOSurface"
++      "-framework Accelerate"
++  )
++endif ()
++
+ if (WIN32)
+   target_link_libraries(sgct PRIVATE ws2_32)
+ elseif (APPLE) # OpenSpace Mac spike: no X11; GLFW brings its own frameworks
+@@ -249,8 +267,10 @@
+ 
+   # The exported sgct target refers to these proprietary SDKs by target name, so their
+   # binaries have to ship along and sgctConfig.cmake has to recreate the imported targets
++  # On macOS the NDI SDK is not copied: its licence does not allow passing it on, so the
++  # package refers to it where it is (SGCT_NDI_SDK_DIR, sgctConfig.cmake)
+   foreach (sdk IN ITEMS scalable ndi)
+-    if (TARGET ${sdk})
++    if (TARGET ${sdk} AND NOT APPLE)
+       string(TOUPPER ${sdk} sdk_var)
+       get_target_property(sdk_implib ${sdk} IMPORTED_IMPLIB)
+       get_target_property(sdk_library ${sdk} IMPORTED_LOCATION)
+diff -ruN a/src/config.cpp b/src/config.cpp
+--- a/src/config.cpp	2026-11-16 21:30:11
++++ b/src/config.cpp	2026-11-16 21:30:11
+@@ -1690,6 +1690,11 @@
+     parseValue(j, "group", n.groups);
+ }
+ 
++static void from_json(const nlohmann::json& j, Window::Syphon& n) {
++    parseValue(j, "enabled", n.enabled);
++    parseValue(j, "name", n.name);
++}
++
+ static void from_json(const nlohmann::json& j, Window::OpenXR& o) {
+     parseValue(j, "enabled", o.enabled);
+ }
+@@ -1760,6 +1765,7 @@
+ 
+     parseValue(j, "spout", w.spout);
+     parseValue(j, "ndi", w.ndi);
++    parseValue(j, "syphon", w.syphon);
+     if (auto it = j.find("openxr");  it != j.end()) {
+         w.openxr = it->get<Window::OpenXR>();
+     }
+@@ -1781,6 +1787,13 @@
+     }
+ }
+ 
++static void to_json(nlohmann::json& j, const Window::Syphon& n) {
++    j["enabled"] = n.enabled;
++    if (n.name) {
++        j["name"] = *n.name;
++    }
++}
++
+ static void to_json(nlohmann::json& j, const Window::OpenXR& o) {
+     j["enabled"] = o.enabled;
+ }
+@@ -1921,6 +1934,10 @@
+ 
+     if (w.ndi.has_value()) {
+         j["ndi"] = *w.ndi;
++    }
++
++    if (w.syphon.has_value()) {
++        j["syphon"] = *w.syphon;
+     }
+ 
+     if (w.openxr.has_value()) {
+diff -ruN a/src/syphonserver.h b/src/syphonserver.h
+--- /dev/null
++++ b/src/syphonserver.h	2026-11-16 21:30:11
+@@ -0,0 +1,39 @@
++/*****************************************************************************************
++ * SGCT                                                                                  *
++ * Simple Graphics Cluster Toolkit                                                       *
++ *                                                                                       *
++ * Copyright (c) 2012-2026                                                               *
++ * For conditions of distribution and use, see copyright notice in LICENSE.md            *
++ ****************************************************************************************/
++
++#ifndef __SGCT__SYPHONSERVER__H__
++#define __SGCT__SYPHONSERVER__H__
++
++#include <string>
++
++// A Syphon server fed from the CPU. SGCT's OpenGL context is not necessarily Apple's
++// (it can be Mesa's), so Syphon's own OpenGL server cannot be used. Instead the final
++// frame, read back by the fenced ring in window.cpp, is copied into the server's
++// IOSurface and published. Built only with SGCT_SYPHON_SUPPORT (macOS).
++namespace sgct::syphon {
++
++/// Creates a server with the given name (an empty name lets Syphon use the application
++/// name alone). Returns nullptr on failure.
++void* createServer(const std::string& name);
++
++/// Copies one frame into the server's surface and publishes it. `pixels` are RGBA8,
++/// `width * 4` bytes per row, with the bottom row first (OpenGL's order). The surface gets
++/// BGRA8 in the same row order: Syphon's surfaces hold the bottom row first, as its own
++/// OpenGL server writes them, and its clients show them that way up. With `opaque`, the surface's
++/// alpha is 255 everywhere: the final frame's alpha is not meant as transparency unless the
++/// window asks for it, and a receiver may composite with it.
++void publish(void* server, const void* pixels, int width, int height, bool opaque);
++
++/// Whether any client is connected
++bool hasClients(void* server);
++
++void destroyServer(void* server);
++
++} // namespace sgct::syphon
++
++#endif // __SGCT__SYPHONSERVER__H__
+diff -ruN a/src/syphonserver.mm b/src/syphonserver.mm
+--- /dev/null
++++ b/src/syphonserver.mm	2026-11-16 21:30:11
+@@ -0,0 +1,100 @@
++/*****************************************************************************************
++ * SGCT                                                                                  *
++ * Simple Graphics Cluster Toolkit                                                       *
++ *                                                                                       *
++ * Copyright (c) 2012-2026                                                               *
++ * For conditions of distribution and use, see copyright notice in LICENSE.md            *
++ ****************************************************************************************/
++
++#include "syphonserver.h"
++
++#import <Accelerate/Accelerate.h>
++#import <Foundation/Foundation.h>
++#import <IOSurface/IOSurface.h>
++#import <Syphon/SyphonServerBase.h>
++#import <Syphon/SyphonSubclassing.h>
++#include <cstdint>
++
++#if !__has_feature(objc_arc)
++#error "syphonserver.mm must be compiled with -fobjc-arc"
++#endif
++
++// SyphonServerBase does the announcing, the connections and the surface; a subclass only
++// fills the surface and publishes it (SyphonSubclassing.h)
++@interface SGCTSyphonServer : SyphonServerBase
++@end
++
++@implementation SGCTSyphonServer
++@end
++
++namespace sgct::syphon {
++
++void* createServer(const std::string& name) {
++    @autoreleasepool {
++        NSString* n = name.empty() ? nil : [NSString stringWithUTF8String:name.c_str()];
++        SGCTSyphonServer* server = [[SGCTSyphonServer alloc] initWithName:n options:nil];
++        return server ? (__bridge_retained void*)server : nullptr;
++    }
++}
++
++void publish(void* server, const void* pixels, int width, int height, bool opaque) {
++    if (!server || !pixels || width <= 0 || height <= 0) {
++        return;
++    }
++    @autoreleasepool {
++        SGCTSyphonServer* s = (__bridge SGCTSyphonServer*)server;
++        IOSurfaceRef surface = [s newSurfaceForWidth:static_cast<size_t>(width)
++                                              height:static_cast<size_t>(height)
++                                             options:nil];
++        if (!surface) {
++            return;
++        }
++        IOSurfaceLock(surface, 0, nullptr);
++        uint8_t* dst = static_cast<uint8_t*>(IOSurfaceGetBaseAddress(surface));
++        const size_t dstStride = IOSurfaceGetBytesPerRow(surface);
++        const size_t row = static_cast<size_t>(width) * 4;
++        const uint8_t* src = static_cast<const uint8_t*>(pixels);
++        // RGBA -> BGRA (alpha 255 if opaque), one row at a time (the surface's stride may be
++        // wider than a row); the row order stays OpenGL's, bottom row first
++        static const uint8_t RgbaToBgra[4] = { 2, 1, 0, 3 };
++        static const Pixel_8888 OpaqueBlack = { 0, 0, 0, 255 };
++        for (int y = 0; y < height; y++) {
++            vImage_Buffer in = {
++                const_cast<uint8_t*>(src + static_cast<size_t>(y) * row),
++                1, static_cast<vImagePixelCount>(width), row
++            };
++            vImage_Buffer out = {
++                dst + static_cast<size_t>(y) * dstStride,
++                1, static_cast<vImagePixelCount>(width), row
++            };
++            if (opaque) {
++                // 0x1 selects the fourth channel (alpha) for the background value
++                vImagePermuteChannelsWithMaskedInsert_ARGB8888(
++                    &in, &out, RgbaToBgra, 0x1, OpaqueBlack, kvImageNoFlags
++                );
++            }
++            else {
++                vImagePermuteChannels_ARGB8888(&in, &out, RgbaToBgra, kvImageNoFlags);
++            }
++        }
++        IOSurfaceUnlock(surface, 0, nullptr);
++        CFRelease(surface);
++        [s publish];
++    }
++}
++
++bool hasClients(void* server) {
++    return server && [(__bridge SGCTSyphonServer*)server hasClients];
++}
++
++void destroyServer(void* server) {
++    if (!server) {
++        return;
++    }
++    @autoreleasepool {
++        SGCTSyphonServer* s = (__bridge_transfer SGCTSyphonServer*)server;
++        [s stop];
++    }
++}
++
++} // namespace sgct::syphon
+diff -ruN a/src/window.cpp b/src/window.cpp
+--- a/src/window.cpp	2026-11-16 21:30:11
++++ b/src/window.cpp	2026-11-16 21:30:11
+@@ -27,6 +27,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
++#include <chrono>
+ #include <functional>
+ #include <stdexcept>
+ #include <tuple>
+@@ -36,6 +37,21 @@
+ #include "EasyBlendSDK.h"
+ #endif // SGCT_HAS_SCALABLE
+ 
++#ifdef SGCT_HAS_NDI
++#include <Processing.NDI.Lib.h>
++#include <Processing.NDI.Send.h>
++#include <Processing.NDI.Structs.h>
++#endif // SGCT_HAS_NDI
++
++#ifdef SGCT_HAS_SYPHON
++#include "syphonserver.h"
++#endif // SGCT_HAS_SYPHON
++
++#ifdef __APPLE__
++#include <objc/message.h>
++#include <objc/runtime.h>
++#endif // __APPLE__
++
+ #ifdef SGCT_HAS_SPOUT
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -59,6 +75,10 @@
+ 
+ #define GLFW_INCLUDE_NONE
+ #include <GLFW/glfw3.h>
++#ifdef __APPLE__
++#define GLFW_EXPOSE_NATIVE_COCOA
++#include <GLFW/glfw3native.h>
++#endif // __APPLE__
+ 
+ #define Err(code, msg) Error(Error::Component::Window, code, msg)
+ 
+@@ -453,6 +473,61 @@
+     return res;
+ }
+ 
++// The NDI and Syphon outputs share one readback of the final frame. The frame is copied
++// into a ring of pixel buffers with a fence after each copy. A buffer is mapped only once
++// its fence has signalled, so the CPU never waits on the GPU; mapping a buffer the GPU
++// has not finished blocks until the GPU has caught up, which on a GPU-bound frame costs
++// the overlap between the driver's work for the next frame and the GPU's for this one.
++// When several buffers are ready the newest is delivered and the older ones are freed;
++// when none is free, this frame is not copied (dropped). The delivered frame is two or
++// three frames old.
++struct Window::HandOff {
++    static constexpr int NSlots = 4;
++
++    struct Slot {
++        GLuint pbo = 0;
++        GLsync fence = nullptr;
++        uint64_t frame = 0;
++        std::chrono::steady_clock::time_point time;
++        // NDI reads a sent frame until the next send, so its buffer stays mapped until then
++        bool held = false;
++    };
++    std::array<Slot, NSlots> slots;
++    glm::ivec2 size = glm::ivec2(0);
++    int held = -1;
++
++#ifdef SGCT_HAS_NDI
++    struct {
++        NDIlib_send_instance_t handle = nullptr;
++        NDIlib_video_frame_v2_t videoFrame;
++        std::string name;
++        std::string groups;
++    } ndi;
++#endif // SGCT_HAS_NDI
++
++#ifdef SGCT_HAS_SYPHON
++    struct {
++        bool enabled = false;
++        std::string name;
++        void* server = nullptr;
++    } syphon;
++#endif // SGCT_HAS_SYPHON
++
++    bool hasOutput() const {
++#ifdef SGCT_HAS_NDI
++        if (ndi.handle) {
++            return true;
++        }
++#endif // SGCT_HAS_NDI
++#ifdef SGCT_HAS_SYPHON
++        if (syphon.server) {
++            return true;
++        }
++#endif // SGCT_HAS_SYPHON
++        return false;
++    }
++};
++
+ Window::Window(const config::Window& window)
+     : _name(window.name.value_or(""))
+     , _tags(window.tags)
+@@ -501,40 +576,46 @@
+         setFixResolution(true);
+     }
+ 
++    _handOff = std::make_unique<HandOff>();
++
+ #ifdef SGCT_HAS_NDI
+     if (window.ndi && window.ndi->enabled) {
+-        _ndi.name = window.ndi->name.value_or(_ndi.name);
+-        _ndi.groups = window.ndi->groups.value_or(_ndi.groups);
++        HandOff& h = *_handOff;
++        h.ndi.name = window.ndi->name.value_or(h.ndi.name);
++        h.ndi.groups = window.ndi->groups.value_or(h.ndi.groups);
+ 
+         NDIlib_send_create_t createDesc;
+-        if (!_ndi.name.empty()) {
+-            createDesc.p_ndi_name = _ndi.name.c_str();
++        // NDI would otherwise pace the sends to the declared frame rate by blocking in
++        // the send, and so hold the renderer at 60 fps from inside the readback
++        createDesc.clock_video = false;
++        if (!h.ndi.name.empty()) {
++            createDesc.p_ndi_name = h.ndi.name.c_str();
+         }
+-        if (!_ndi.groups.empty()) {
+-            createDesc.p_groups = _ndi.groups.c_str();
++        if (!h.ndi.groups.empty()) {
++            createDesc.p_groups = h.ndi.groups.c_str();
+         }
+ 
+-        _ndi.handle = NDIlib_send_create(&createDesc);
+-        if (!_ndi.handle) {
++        h.ndi.handle = NDIlib_send_create(&createDesc);
++        if (!h.ndi.handle) {
+             Log::Error("Error creating NDI sender");
+         }
+ 
+-        glm::ivec2 res = window.resolution.value_or(bakeSize(window.size, _monitorIndex));
+-        _ndi.videoFrame.xres = res.x;
+-        _ndi.videoFrame.yres = res.y;
+-        _ndi.videoFrame.FourCC = NDIlib_FourCC_type_RGBX;
+-        // We have a negative stride to account for the fact that OpenGL textures have
+-        // their y-axis flipped compared to DirectX textures
+-        _ndi.videoFrame.line_stride_in_bytes = -res.x * 4;
+-        _ndi.videoFrame.frame_rate_N = 60000; // 60 fps
+-        _ndi.videoFrame.frame_rate_D = 1000;  // 60 fps
+-        _ndi.videoFrame.picture_aspect_ratio =
+-            static_cast<float>(res.x) / static_cast<float>(res.y);
+-        _ndi.videoFrame.frame_format_type = NDIlib_frame_format_type_progressive;
+-        _ndi.videoFrame.timecode = 0;
++        // Size, stride and data are set with each frame sent (readbackFrame)
++        h.ndi.videoFrame.FourCC = NDIlib_FourCC_type_RGBX;
++        h.ndi.videoFrame.frame_rate_N = 60000; // 60 fps
++        h.ndi.videoFrame.frame_rate_D = 1000;  // 60 fps
++        h.ndi.videoFrame.frame_format_type = NDIlib_frame_format_type_progressive;
++        h.ndi.videoFrame.timecode = NDIlib_send_timecode_synthesize;
+     }
+ #endif // SGCT_HAS_NDI
+ 
++#ifdef SGCT_HAS_SYPHON
++    if (window.syphon && window.syphon->enabled) {
++        _handOff->syphon.enabled = true;
++        _handOff->syphon.name = window.syphon->name.value_or("");
++    }
++#endif // SGCT_HAS_SYPHON
++
+ #ifdef SGCT_HAS_SCALABLE
+     if (window.scalable.has_value()) {
+         _scalableMesh.path = window.scalable->mesh;
+@@ -549,6 +630,167 @@
+ 
+ Window::~Window() = default;
+ 
++const Window::ReadbackStats& Window::readbackStats() const {
++    return _readbackStats;
++}
++
++void Window::destroyReadback() {
++    if (!_handOff) {
++        return;
++    }
++    HandOff& h = *_handOff;
++#ifdef SGCT_HAS_NDI
++    if (h.ndi.handle) {
++        // NDI may still be reading the last frame sent; an empty send waits for it
++        NDIlib_send_send_video_async_v2(h.ndi.handle, nullptr);
++    }
++#endif // SGCT_HAS_NDI
++    for (HandOff::Slot& s : h.slots) {
++        if (s.fence) {
++            glDeleteSync(s.fence);
++        }
++        if (s.held) {
++            glUnmapNamedBuffer(s.pbo);
++        }
++        if (s.pbo) {
++            glDeleteBuffers(1, &s.pbo);
++        }
++        s = HandOff::Slot();
++    }
++    h.held = -1;
++    h.size = glm::ivec2(0);
++}
++
++void Window::readbackFrame() {
++    ZoneScopedN("Readback");
++    TracyGpuZone("Readback");
++
++    HandOff& h = *_handOff;
++    ReadbackStats& st = _readbackStats;
++    const auto t0 = std::chrono::steady_clock::now();
++    const glm::ivec2 res = _framebufferRes;
++    const GLsizeiptr bufferSize = static_cast<GLsizeiptr>(res.x) * res.y * 4;
++
++    if (h.size != res) {
++        destroyReadback();
++        for (HandOff::Slot& s : h.slots) {
++            glCreateBuffers(1, &s.pbo);
++            glNamedBufferData(s.pbo, bufferSize, nullptr, GL_STREAM_READ);
++        }
++        h.size = res;
++    }
++    st.frames++;
++
++    // Which copies has the GPU finished? Timeout 0 and no flush: this never waits
++    int newest = -1;
++    std::array<bool, HandOff::NSlots> ready = {};
++    for (int i = 0; i < HandOff::NSlots; i++) {
++        HandOff::Slot& s = h.slots[i];
++        if (!s.fence) {
++            continue;
++        }
++        const GLenum r = glClientWaitSync(s.fence, 0, 0);
++        if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) {
++            ready[i] = true;
++            if (newest < 0 || s.frame > h.slots[newest].frame) {
++                newest = i;
++            }
++        }
++    }
++    for (int i = 0; i < HandOff::NSlots; i++) {
++        if (ready[i]) {
++            glDeleteSync(h.slots[i].fence);
++            h.slots[i].fence = nullptr;
++            if (i != newest) {
++                st.superseded++;
++            }
++        }
++    }
++
++    if (newest >= 0) {
++        HandOff::Slot& s = h.slots[newest];
++        void* src = glMapNamedBufferRange(s.pbo, 0, bufferSize, GL_MAP_READ_BIT);
++        if (src) {
++            bool keepMapped = false;
++#ifdef SGCT_HAS_SYPHON
++            if (h.syphon.server) {
++                syphon::publish(h.syphon.server, src, res.x, res.y, !_hasAlpha);
++            }
++#endif // SGCT_HAS_SYPHON
++#ifdef SGCT_HAS_NDI
++            if (h.ndi.handle) {
++                NDIlib_video_frame_v2_t& vf = h.ndi.videoFrame;
++                vf.xres = res.x;
++                vf.yres = res.y;
++                vf.picture_aspect_ratio =
++                    static_cast<float>(res.x) / static_cast<float>(res.y);
++                // A negative stride turns OpenGL's bottom-up rows into NDI's top-down
++                // ones, so the data starts at the beginning of the last row
++                vf.line_stride_in_bytes = -res.x * 4;
++                vf.p_data = static_cast<uint8_t*>(src) + bufferSize - res.x * 4;
++                NDIlib_send_send_video_async_v2(h.ndi.handle, &vf);
++                // Once that returns, NDI is done with the frame sent before
++                if (h.held >= 0) {
++                    glUnmapNamedBuffer(h.slots[h.held].pbo);
++                    h.slots[h.held].held = false;
++                }
++                s.held = true;
++                h.held = newest;
++                keepMapped = true;
++            }
++#endif // SGCT_HAS_NDI
++            if (!keepMapped) {
++                glUnmapNamedBuffer(s.pbo);
++            }
++            st.delivered++;
++            st.lastAgeFrames = st.frames - s.frame;
++            st.lastAgeMs = std::chrono::duration<double, std::milli>(
++                std::chrono::steady_clock::now() - s.time
++            ).count();
++        }
++        else {
++            glUnmapNamedBuffer(s.pbo);
++            Log::Error("Could not map the readback buffer");
++        }
++    }
++
++    // Copy this frame into a free buffer, or drop it if there is none
++    int free = -1;
++    for (int i = 0; i < HandOff::NSlots; i++) {
++        if (!h.slots[i].fence && !h.slots[i].held) {
++            free = i;
++            break;
++        }
++    }
++    if (free >= 0) {
++        HandOff::Slot& s = h.slots[free];
++        glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pbo);
++        // RGBA, not BGRA: on Mesa's Zink a BGRA read into a buffer is not a GPU copy and
++        // waits for the frame. Syphon's surface is BGRA8, so syphon::publish swaps the
++        // channels on the CPU; NDI takes RGBX as it is
++        glGetTextureImage(
++            _frameBufferTextures.leftEye,
++            0,
++            GL_RGBA,
++            GL_UNSIGNED_BYTE,
++            static_cast<GLsizei>(bufferSize),
++            nullptr
++        );
++        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++        s.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        s.frame = st.frames;
++        s.time = std::chrono::steady_clock::now();
++        st.copied++;
++    }
++    else {
++        st.dropped++;
++    }
++
++    st.lastCpuMs = std::chrono::duration<double, std::milli>(
++        std::chrono::steady_clock::now() - t0
++    ).count();
++}
++
+ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
+     ZoneScoped;
+ 
+@@ -804,15 +1046,21 @@
+     }
+ #endif // SGCT_HAS_SPOUT
+ 
++    if (_handOff) {
++        // The readback's buffers belong to this window's context
++        makeOpenGLContextCurrent();
++        destroyReadback();
+ #ifdef SGCT_HAS_NDI
+-    if (_ndi.handle) {
+-        // One of the two buffers might be still in flight so we have to flush the
+-        // pipeline before we can destroy the video or we might risk NDI accessing dead
+-        // memory and crashing
+-        NDIlib_send_send_video_async_v2(_ndi.handle, nullptr);
+-        NDIlib_send_destroy(_ndi.handle);
+-    }
++        if (_handOff->ndi.handle) {
++            NDIlib_send_destroy(_handOff->ndi.handle);
++            _handOff->ndi.handle = nullptr;
++        }
+ #endif // SGCT_HAS_NDI
++#ifdef SGCT_HAS_SYPHON
++        syphon::destroyServer(_handOff->syphon.server);
++        _handOff->syphon.server = nullptr;
++#endif // SGCT_HAS_SYPHON
++    }
+ 
+     makeSharedContextCurrent();
+ 
+@@ -827,10 +1075,6 @@
+         destroyFBOs();
+     }
+ 
+-    #ifdef SGCT_HAS_NDI
+-        glDeleteBuffers(3, _ndi.pingPongPbo);
+-    #endif // SGCT_HAS_NDI
+-
+     Log::Info(std::format("Deleting VBOs for window {}", _id));
+     glDeleteBuffers(1, &_vbo);
+     _vbo = 0;
+@@ -912,15 +1156,16 @@
+     }
+ #endif // SGCT_HAS_SPOUT
+ 
+-#ifdef SGCT_HAS_NDI
+-    if (_ndi.handle) {
+-        const GLsizeiptr bufferSize = _framebufferRes.x * _framebufferRes.y * 4;
+-        glCreateBuffers(3, _ndi.pingPongPbo);
+-        glNamedBufferData(_ndi.pingPongPbo[0], bufferSize, nullptr, GL_STREAM_READ);
+-        glNamedBufferData(_ndi.pingPongPbo[1], bufferSize, nullptr, GL_STREAM_READ);
+-        glNamedBufferData(_ndi.pingPongPbo[2], bufferSize, nullptr, GL_STREAM_READ);
++#ifdef SGCT_HAS_SYPHON
++    if (_handOff->syphon.enabled) {
++        _handOff->syphon.server = syphon::createServer(_handOff->syphon.name);
++        if (!_handOff->syphon.server) {
++            Log::Error(std::format(
++                "Error creating Syphon server '{}'", _handOff->syphon.name
++            ));
++        }
+     }
+-#endif // SGCT_HAS_NDI
++#endif // SGCT_HAS_SYPHON
+ 
+     for (const std::unique_ptr<Viewport>& vp : _viewports) {
+         vp->initialize(
+@@ -1002,27 +1247,7 @@
+         ));
+         _pendingWindowSize = std::nullopt;
+ 
+-#ifdef SGCT_HAS_NDI
+-        if (!_useFixResolution && _ndi.handle) {
+-            _ndi.videoFrame.xres = _windowSize.x;
+-            _ndi.videoFrame.yres = _windowSize.y;
+-            _ndi.videoFrame.picture_aspect_ratio =
+-                static_cast<float>(_windowSize.x) / static_cast<float>(_windowSize.y);
+-            // We have a negative stride to account for the fact that OpenGL textures have
+-            // their y-axis flipped compared to DirectX textures
+-            _ndi.videoFrame.line_stride_in_bytes = -_windowSize.x * 4;
+-
+-            // We need to send an "empty" frame as otherwise NDI might be in the middle of
+-            // sending out one of the buffers that we are resizing. This extra call will
+-            // force a synchronization
+-            NDIlib_send_send_video_async_v2(_ndi.handle, nullptr);
+-            const int bufferSize = _windowSize.x * _windowSize.y * 4;
+-            glNamedBufferData(_ndi.pingPongPbo[0], bufferSize, nullptr, GL_STREAM_READ);
+-            glNamedBufferData(_ndi.pingPongPbo[1], bufferSize, nullptr, GL_STREAM_READ);
+-            glNamedBufferData(_ndi.pingPongPbo[2], bufferSize, nullptr, GL_STREAM_READ);
+-            _ndi.currentFrame = 0;
+-        }
+-#endif // SGCT_HAS_NDI
++        // The readback ring follows a new framebuffer size by itself (readbackFrame)
+     }
+ 
+     if (_pendingFramebufferRes) {
+@@ -1080,7 +1305,13 @@
+ void Window::draw() {
+     ZoneScopedN("Render window");
+ 
+-    if (!isRenderingWhileHidden() && (!isVisible() || _isIconified)) [[unlikely]] {
++    // A minimised window with an NDI or Syphon output is still drawn, so the outputs do not
++    // freeze (without needing "alwaysrender", which also keeps a closed window drawing, so
++    // that a close request never ends the program)
++    const bool feedsOutput = _handOff && _handOff->hasOutput();
++    if (!isRenderingWhileHidden() && (!isVisible() || (_isIconified && !feedsOutput)))
++        [[unlikely]]
++    {
+         return;
+     }
+ 
+@@ -1269,90 +1500,10 @@
+     }
+ #endif // SGCT_HAS_SPOUT
+ 
+-#ifdef SGCT_HAS_NDI
+-    if (_ndi.handle) {
+-        // The big picture for the NDI streaming is as follows: We are using a
+-        // triple-buffered approach so that we don't have to block the main rendering
+-        // thread when transferring the rendered texture into CPU memory. This introduces
+-        // a two-frame latency into the system, but that is an acceptable trade-off.
+-        // We are using triple-buffering to mitigate two bottlenecks; 1. the transfer of
+-        // the texture data from GPU to the CPU and 2. the NDI video transfer. If we only
+-        // would use a double-buffer here, we would need to make a memcpy of the
+-        // downloaded data as NDI takes ownership while transferring
+-        // In each frame we are triggering a PBO transfer of the rendered image to the
+-        // CPU, mapping the PBO into host memory + trigger the NDI frame transfer, and
+-        // then unmap the mapped memory again
+-
+-        ZoneScopedN("NDI");
+-        TracyGpuZone("NDI");
+-
+-        assert(_ndi.videoFrame.xres == _framebufferRes.x);
+-        assert(_ndi.videoFrame.yres == _framebufferRes.y);
+-
+-        // Triple-buffered async PBO readback:
+-        // readIndex: CPU maps last frame's PBO and uses the mapped memory
+-        // writeIndex: GPU writes this frame's texture into this PBO (non-blocking)
+-        // unmap: Unmap the last frames readIndex
+-        const int writeIndex = _ndi.currentFrame % 3;
+-        const int readIndex = (_ndi.currentFrame - 1) % 3;
+-        const int unmapIndex = (_ndi.currentFrame - 2) % 3;
+-
+-        // Start async GPU->PBO transfer for this frame
+-        {
+-            ZoneScopedN("PBO Readback");
+-            TracyGpuZone("PBO Readback");
+-
+-            const GLsizei bufferSize = _framebufferRes.x * _framebufferRes.y * 4;
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, _ndi.pingPongPbo[writeIndex]);
+-
+-            glGetTextureImage(
+-                _frameBufferTextures.leftEye,
+-                0,
+-                GL_RGBA,
+-                GL_UNSIGNED_BYTE,
+-                bufferSize,
+-                nullptr
+-            );
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+-        }
+-
+-        // Map last frame's PBO (GPU has had a full frame to complete the transfer)
+-        if (_ndi.currentFrame >= 1) [[likely]] {
+-            ZoneScopedN("PBO Map and Send");
+-            TracyGpuZone("PBO Map and Send");
+-
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, _ndi.pingPongPbo[readIndex]);
+-            void* src = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+-
+-            // We are using a negative line stride to correct for the y-axis flip going
+-            // from OpenGL to DirectX.  So our start point has to be the beginning of the
+-            // *last* line of the image as NDI then steps backwards through the image to
+-            // send it to the receiver. So we start at data() (=0), move to the end
+-            // (+size) and then backtrack one line (- -line_stride = +line_stride)
+-            const GLsizei bufferSize = _framebufferRes.x * _framebufferRes.y * 4;
+-            _ndi.videoFrame.p_data = reinterpret_cast<uint8_t*>(src) + bufferSize +
+-                _ndi.videoFrame.line_stride_in_bytes;
+-
+-            {
+-                ZoneScopedN("NDI Send");
+-                NDIlib_send_send_video_async_v2(_ndi.handle, &_ndi.videoFrame);
+-            }
+-        }
+-
+-        // Unbind the previous frame's PBO
+-        if (_ndi.currentFrame >= 2) [[likely]] {
+-            ZoneScopedN("PBO Unbind");
+-            TracyGpuZone("PBO Unbind");
+-
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, _ndi.pingPongPbo[unmapIndex]);
+-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+-        }
+-
+-        _ndi.currentFrame++;
++    // The NDI and Syphon outputs: one fenced readback of the final frame feeds both
++    if (_handOff && _handOff->hasOutput()) {
++        readbackFrame();
+     }
+-#endif // SGCT_HAS_NDI
+ }
+ 
+ void Window::swapBuffers(bool takeScreenshot) {
+@@ -1403,11 +1554,59 @@
+     }
+ #endif // SGCT_HAS_SCALABLE
+ 
++#ifdef __APPLE__
++    // macOS paces presentation to a window that is entirely hidden (covered by other
++    // windows, or on a Space that is not shown) far below the display's rate, and a present
++    // can then wait for up to a second. Nobody sees such a window, but the frame still feeds
++    // the NDI and Syphon outputs, so it is rendered and read back as usual and only the
++    // present is skipped. A minimised window is not drawn at all unless "alwaysrender" is
++    // set in the window's configuration
++    if (isHiddenOnScreen()) {
++        // The present is also what submits the frame's work and keeps the CPU from
++        // running ahead of the GPU. Without it, the work is flushed here (or the readback's
++        // fences would never signal), and the CPU waits for the previous frame, so that
++        // one frame at most is queued, as with a present
++        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        glFlush();
++        if (_hiddenFence) {
++            glClientWaitSync(_hiddenFence, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
++            glDeleteSync(_hiddenFence);
++        }
++        _hiddenFence = fence;
++        return;
++    }
++    if (_hiddenFence) {
++        glDeleteSync(_hiddenFence);
++        _hiddenFence = nullptr;
++    }
++#endif // __APPLE__
++
+     {
+         ZoneScopedN("glfwSwapBuffers");
+         glfwSwapBuffers(_windowHandle);
+     }
+ }
++
++#ifdef __APPLE__
++bool Window::isHiddenOnScreen() const {
++    // [NSWindow occlusionState] through the Objective-C runtime, so that this file stays
++    // C++. NSWindowOcclusionStateVisible is 1 << 1: set while any part of it can be seen
++    // (objc_object* rather than id, which is a member function of Window here)
++    objc_object* cocoa = glfwGetCocoaWindow(_windowHandle);
++    if (!cocoa) {
++        return false;
++    }
++    using Fn = unsigned long (*)(objc_object*, SEL);
++    const unsigned long state = reinterpret_cast<Fn>(reinterpret_cast<void*>(objc_msgSend))(
++        cocoa, sel_registerName("occlusionState")
++    );
++    return (state & (1UL << 1)) == 0;
++}
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
++bool Window::isHiddenOnScreen() const {
++    return false;
++}
++#endif // __APPLE__
+ 
+ void Window::makeOpenGLContextCurrent() {
+     ZoneScoped;
+diff -ruN a/support/cmake/sgctConfig.cmake.in b/support/cmake/sgctConfig.cmake.in
+--- a/support/cmake/sgctConfig.cmake.in	2026-11-16 21:30:11
++++ b/support/cmake/sgctConfig.cmake.in	2026-11-16 21:30:11
+@@ -16,6 +16,16 @@
+   )
+ endif ()
+ 
++# Quoted so that an option left undefined on this platform evaluates to false
++if (APPLE AND "@SGCT_NDI_SUPPORT@" AND NOT TARGET ndi)
++  add_library(ndi SHARED IMPORTED GLOBAL)
++  set_target_properties(ndi PROPERTIES
++    IMPORTED_LOCATION "@SGCT_NDI_SDK_DIR@/lib/macOS/libndi.dylib"
++    IMPORTED_SONAME "@rpath/libndi.dylib"
++    INTERFACE_INCLUDE_DIRECTORIES "@SGCT_NDI_SDK_DIR@/include"
++  )
++endif ()
++
+ include(CMakeFindDependencyMacro)
+ 
+ find_dependency(Freetype)

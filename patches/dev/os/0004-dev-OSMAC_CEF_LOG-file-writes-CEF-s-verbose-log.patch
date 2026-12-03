@@ -1,0 +1,28 @@
+From 08667823de9b3867e33c2c1250bfb57e96477502 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 23:25:06 -0500
+Subject: [PATCH 4/9] dev: OSMAC_CEF_LOG=<file> writes CEF's verbose log
+
+---
+ modules/webbrowser/src/cefhost.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
+index 9b95790..f6db927 100644
+--- a/modules/webbrowser/src/cefhost.cpp
++++ b/modules/webbrowser/src/cefhost.cpp
+@@ -147,6 +147,11 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+     // messages like "Network service crashed, restarting service" that appear during
+     // normal shutdown
+     settings.log_severity = LOGSEVERITY_FATAL;
++    // Developer set: OSMAC_CEF_LOG=<file> logs everything CEF says, to that file
++    if (const char* f = std::getenv("OSMAC_CEF_LOG"); f) {
++        settings.log_severity = LOGSEVERITY_VERBOSE;
++        CefString(&settings.log_file).FromString(f);
++    }
+ 
+     // cf. https://github.com/chromiumembedded/cef/issues/3685
+     settings.chrome_runtime = 1;
+-- 
+2.54.0 (Apple Git-157)
+

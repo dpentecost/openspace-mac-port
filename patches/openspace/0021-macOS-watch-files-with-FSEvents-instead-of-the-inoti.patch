@@ -1,0 +1,562 @@
+From efa76dcf4fecc1d18f48000020c9ae888d85ad64 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 16:34:52 -0500
+Subject: [PATCH 21/21] macOS: watch files with FSEvents instead of the inotify
+ stub
+
+Replaces patch 0004's stub (listeners recorded, never called) with one FSEvents stream
+over the folders of all tracked files (file-level events, 50 ms latency). The stream's
+dispatch queue only records changed paths; callbacks run on the main thread from
+FileSystem::triggerFilesystemEvents, as on Windows. Matches inotify's IN_MODIFY and
+IN_ATTRIB, plus files replaced by rename (editors' atomic save). Dropped-event rescans
+mark everything below the folder as changed. Links CoreServices.
+---
+ include/openspace/filesystem/filesystem.h |  47 +++-
+ src/CMakeLists.txt                        |   6 +
+ src/filesystem/filesystem.apple.cpp       | 306 ++++++++++++++++++++++
+ src/filesystem/filesystem.cpp             |  10 +-
+ src/filesystem/filesystem.linux.cpp       |  59 +----
+ 5 files changed, 363 insertions(+), 65 deletions(-)
+ create mode 100644 src/filesystem/filesystem.apple.cpp
+
+diff --git a/include/openspace/filesystem/filesystem.h b/include/openspace/filesystem/filesystem.h
+index 2d92803..a44abec 100644
+--- a/include/openspace/filesystem/filesystem.h
++++ b/include/openspace/filesystem/filesystem.h
+@@ -34,9 +34,9 @@
+ #include <string>
+ #include <vector>
+ 
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__APPLE__)
+ #include <thread>
+-#endif // WIN32
++#endif // !WIN32 && !__APPLE__
+ 
+ namespace openspace::filesystem {
+ 
+@@ -47,6 +47,9 @@ void callbackHandler(DirectoryHandle* directoryHandle, const std::string& filePa
+ #endif // WIN32
+ 
+ class CacheManager;
++#ifdef __APPLE__
++struct AppleFileWatcher;
++#endif // __APPLE__
+ 
+ /**
+  * The methods are for dealing with path tokens. These are tokens of the form `${...}`
+@@ -249,7 +252,43 @@ private:
+     /// The list of tracked directories
+     std::map<std::filesystem::path, DirectoryHandle*> _directories;
+ 
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    /// Holds the FSEvents stream and the callback that FSEvents calls
++    friend struct AppleFileWatcher;
++
++    /**
++     * macOS specific initialize function. Creates the watcher; its FSEvents stream
++     * starts with the first file listener.
++     */
++    void initializeInternalApple();
++
++    /**
++     * macOS specific deinitialize function. Stops the FSEvents stream.
++     */
++    void deinitializeInternalApple();
++
++    /**
++     * Called on the main thread from triggerFilesystemEvents. Restarts the FSEvents
++     * stream if a listener was added in a folder it does not cover yet, then calls the
++     * callbacks of every tracked file that changed since the last call.
++     */
++    void processAppleFileEvents();
++
++    struct FileChangeInfo {
++        static int NextIdentifier;
++        int identifier;
++        std::filesystem::path path;
++        /// The path as FSEvents reports it: absolute, with symbolic links resolved
++        std::string resolvedPath;
++        File::FileChangedCallback callback;
++    };
++    /// The list of all tracked files
++    std::vector<FileChangeInfo> _trackedFiles;
++
++    /// The FSEvents stream and its state, defined in filesystem.apple.cpp. Owned; a raw
++    /// pointer because the type is incomplete where the destructor is defined
++    AppleFileWatcher* _watcher = nullptr;
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+     /**
+      * Linux specific initialize function.
+      */
+@@ -278,7 +317,7 @@ private:
+     };
+     /// The list of all tracked files
+     std::vector<FileChangeInfo> _trackedFiles;
+-#endif // WIN32
++#endif // WIN32 / __APPLE__
+ 
+     static FileSystem* _instance;
+ };
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 4967238..1e7a63d 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -448,6 +448,7 @@ target_sources(
+     events/eventengine_lua.inl
+     filesystem/cachemanager.cpp
+     filesystem/file.cpp
++    filesystem/filesystem.apple.cpp
+     filesystem/filesystem.cpp
+     filesystem/filesystem.linux.cpp
+     filesystem/filesystem.windows.cpp
+@@ -794,6 +795,11 @@ if (WIN32)
+   )
+ endif ()
+ 
++if (APPLE)
++  # FSEvents, for the file watcher in filesystem.apple.cpp
++  target_link_libraries(openspace-core PRIVATE "-framework CoreServices")
++endif ()
++
+ if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+   find_library(INOTIFY_LIBRARIES inotify PATHS "/usr/local/lib")
+   target_include_directories(openspace-core SYSTEM PRIVATE "/usr/local/include")
+diff --git a/src/filesystem/filesystem.apple.cpp b/src/filesystem/filesystem.apple.cpp
+new file mode 100644
+index 0000000..46ddee7
+--- /dev/null
++++ b/src/filesystem/filesystem.apple.cpp
+@@ -0,0 +1,306 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#ifdef __APPLE__
++
++#include <openspace/filesystem/filesystem.h>
++
++#include <openspace/format.h>
++#include <openspace/logging/logmanager.h>
++#include <CoreServices/CoreServices.h>
++#include <dispatch/dispatch.h>
++#include <algorithm>
++#include <mutex>
++#include <set>
++#include <string>
++#include <system_error>
++#include <vector>
++
++namespace {
++    constexpr std::string_view _loggerCat = "FileSystem";
++
++    // A file's contents or attributes may have changed, or another file took its place
++    // (editors often save by writing a new file and renaming it over the old one). This
++    // matches the IN_MODIFY and IN_ATTRIB events the Linux watcher reacts to, plus the
++    // rename that inotify reports as IN_IGNORED
++    constexpr FSEventStreamEventFlags ChangeFlags =
++        kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemInodeMetaMod |
++        kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRenamed;
++
++    // Events lost or coalesced by FSEvents: everything below the reported folder has to
++    // be treated as changed
++    constexpr FSEventStreamEventFlags RescanFlags =
++        kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
++        kFSEventStreamEventFlagKernelDropped;
++
++    // Seconds FSEvents waits to collect events before it calls back
++    constexpr CFTimeInterval Latency = 0.05;
++
++    // The form FSEvents reports paths in: absolute, with symbolic links resolved
++    std::string resolvedPath(const std::filesystem::path& path) {
++        std::error_code ec;
++        const std::filesystem::path abs = std::filesystem::absolute(path, ec);
++        const std::filesystem::path p = std::filesystem::weakly_canonical(abs, ec);
++        return ec ? abs.lexically_normal().string() : p.string();
++    }
++
++    bool isInside(const std::string& path, const std::string& folder) {
++        return path.size() > folder.size() && path.starts_with(folder) &&
++            (folder.back() == '/' || path[folder.size()] == '/');
++    }
++} // namespace
++
++namespace openspace::filesystem {
++
++/**
++ * One FSEvents stream over the folders of all tracked files. FSEvents calls back on a
++ * private serial dispatch queue; the callback only records changed paths, and the file
++ * callbacks are called on the main thread from FileSystem::triggerFilesystemEvents.
++ */
++struct AppleFileWatcher {
++    static void callback(ConstFSEventStreamRef, void* info, size_t nEvents,
++                         void* eventPaths, const FSEventStreamEventFlags flags[],
++                         const FSEventStreamEventId ids[]);
++
++    void start();
++    void stop();
++
++    FSEventStreamRef stream = nullptr;
++    dispatch_queue_t queue = nullptr;
++
++    /// Guards the tracked files, the watched folders and needsRestart
++    std::mutex trackedMutex;
++    /// Folders the stream watches, each with everything below it
++    std::vector<std::string> folders;
++    bool needsRestart = false;
++
++    /// Guards everything the callback writes
++    std::mutex changedMutex;
++    std::set<std::string> changedFiles;
++    std::set<std::string> changedFolders;
++    /// The last event seen, so that a restarted stream replays what came in between
++    FSEventStreamEventId lastEventId = kFSEventStreamEventIdSinceNow;
++};
++
++void AppleFileWatcher::callback(ConstFSEventStreamRef, void* info, size_t nEvents,
++                                void* eventPaths, const FSEventStreamEventFlags flags[],
++                                const FSEventStreamEventId ids[])
++{
++    AppleFileWatcher* w = static_cast<AppleFileWatcher*>(info);
++    char** paths = static_cast<char**>(eventPaths);
++    const std::lock_guard lock(w->changedMutex);
++    for (size_t i = 0; i < nEvents; i += 1) {
++        if (flags[i] & RescanFlags) {
++            w->changedFolders.insert(paths[i]);
++        }
++        else if ((flags[i] & kFSEventStreamEventFlagItemIsFile) &&
++                 (flags[i] & ChangeFlags))
++        {
++            w->changedFiles.insert(paths[i]);
++        }
++        w->lastEventId = ids[i];
++    }
++}
++
++void AppleFileWatcher::start() {
++    if (folders.empty()) {
++        return;
++    }
++    CFMutableArrayRef paths = CFArrayCreateMutable(
++        nullptr,
++        static_cast<CFIndex>(folders.size()),
++        &kCFTypeArrayCallBacks
++    );
++    for (const std::string& f : folders) {
++        CFStringRef s = CFStringCreateWithFileSystemRepresentation(nullptr, f.c_str());
++        CFArrayAppendValue(paths, s);
++        CFRelease(s);
++    }
++    FSEventStreamContext context = {
++        .version = 0,
++        .info = this,
++        .retain = nullptr,
++        .release = nullptr,
++        .copyDescription = nullptr
++    };
++    FSEventStreamEventId since = kFSEventStreamEventIdSinceNow;
++    {
++        const std::lock_guard lock(changedMutex);
++        since = lastEventId;
++    }
++    stream = FSEventStreamCreate(
++        nullptr,
++        &AppleFileWatcher::callback,
++        &context,
++        paths,
++        since,
++        Latency,
++        kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
++    );
++    CFRelease(paths);
++    if (!stream) {
++        LERROR("Could not create the FSEvents stream; files are not watched");
++        return;
++    }
++    FSEventStreamSetDispatchQueue(stream, queue);
++    if (!FSEventStreamStart(stream)) {
++        LERROR("Could not start the FSEvents stream; files are not watched");
++        FSEventStreamInvalidate(stream);
++        FSEventStreamRelease(stream);
++        stream = nullptr;
++    }
++}
++
++void AppleFileWatcher::stop() {
++    if (!stream) {
++        return;
++    }
++    FSEventStreamStop(stream);
++    {
++        const std::lock_guard lock(changedMutex);
++        const FSEventStreamEventId latest = FSEventStreamGetLatestEventId(stream);
++        if (lastEventId == kFSEventStreamEventIdSinceNow || latest > lastEventId) {
++            lastEventId = latest;
++        }
++    }
++    FSEventStreamInvalidate(stream);
++    FSEventStreamRelease(stream);
++    stream = nullptr;
++    // Wait for a callback that may still be running on the queue
++    dispatch_sync_f(queue, nullptr, [](void*) {});
++}
++
++int FileSystem::FileChangeInfo::NextIdentifier = 0;
++
++void FileSystem::initializeInternalApple() {
++    _watcher = new AppleFileWatcher;
++    _watcher->queue = dispatch_queue_create("org.openspace.filewatcher", nullptr);
++}
++
++void FileSystem::deinitializeInternalApple() {
++    if (!_watcher) {
++        return;
++    }
++    _watcher->stop();
++    dispatch_release(_watcher->queue);
++    delete _watcher;
++    _watcher = nullptr;
++}
++
++int FileSystem::addFileListener(std::filesystem::path path,
++                                File::FileChangedCallback callback)
++{
++    std::string resolved = resolvedPath(path);
++    const std::string folder = std::filesystem::path(resolved).parent_path().string();
++
++    const std::lock_guard lock(_watcher->trackedMutex);
++    const bool isCovered = std::any_of(
++        _watcher->folders.begin(),
++        _watcher->folders.end(),
++        [&folder](const std::string& f) { return f == folder || isInside(folder, f); }
++    );
++    if (!isCovered) {
++        // Folders below the new one are now covered by it
++        std::erase_if(
++            _watcher->folders,
++            [&folder](const std::string& f) { return isInside(f, folder); }
++        );
++        _watcher->folders.push_back(folder);
++        _watcher->needsRestart = true;
++    }
++
++    const int idx = FileChangeInfo::NextIdentifier;
++    FileChangeInfo info = {
++        .identifier = idx,
++        .path = std::move(path),
++        .resolvedPath = std::move(resolved),
++        .callback = std::move(callback)
++    };
++    _trackedFiles.push_back(std::move(info));
++    FileChangeInfo::NextIdentifier += 1;
++    return idx;
++}
++
++void FileSystem::removeFileListener(int callbackIdentifier) {
++    // The watched folders stay; a stream over a folder without tracked files is harmless
++    const std::lock_guard lock(_watcher->trackedMutex);
++    for (size_t i = 0; i < _trackedFiles.size(); i += 1) {
++        if (_trackedFiles[i].identifier == callbackIdentifier) {
++            _trackedFiles.erase(_trackedFiles.begin() + i);
++            return;
++        }
++    }
++    LWARNING(std::format("Could not find callback identifier '{}'", callbackIdentifier));
++}
++
++void FileSystem::processAppleFileEvents() {
++    std::vector<File::FileChangedCallback> callbacks;
++    {
++        const std::lock_guard lock(_watcher->trackedMutex);
++        if (_watcher->needsRestart) {
++            _watcher->stop();
++            _watcher->start();
++            _watcher->needsRestart = false;
++            LDEBUG(std::format(
++                "Watching {} folders for {} files",
++                _watcher->folders.size(), _trackedFiles.size()
++            ));
++        }
++
++        std::set<std::string> files;
++        std::set<std::string> folders;
++        {
++            const std::lock_guard changedLock(_watcher->changedMutex);
++            files.swap(_watcher->changedFiles);
++            folders.swap(_watcher->changedFolders);
++        }
++        if (files.empty() && folders.empty()) {
++            return;
++        }
++
++        for (const FileChangeInfo& info : _trackedFiles) {
++            const bool hasChanged = files.contains(info.resolvedPath) ||
++                std::any_of(
++                    folders.begin(),
++                    folders.end(),
++                    [&info](const std::string& f) {
++                        return isInside(info.resolvedPath, f);
++                    }
++                );
++            // A file that was renamed away and not replaced is gone, not changed
++            std::error_code ec;
++            if (hasChanged && std::filesystem::is_regular_file(info.resolvedPath, ec)) {
++                callbacks.push_back(info.callback);
++            }
++        }
++    }
++    // Outside the lock: a callback may add or remove file listeners
++    for (const File::FileChangedCallback& callback : callbacks) {
++        callback();
++    }
++}
++
++} // namespace openspace::filesystem
++
++#endif // __APPLE__
+diff --git a/src/filesystem/filesystem.cpp b/src/filesystem/filesystem.cpp
+index 130ec4c..a5439fb 100644
+--- a/src/filesystem/filesystem.cpp
++++ b/src/filesystem/filesystem.cpp
+@@ -86,9 +86,7 @@ FileSystem::FileSystem() {
+     // passed into the thread will be called immediately. This will try to access the
+     // FileSys global and lead to an assertion as the global object has not yet finished
+ #ifdef __APPLE__
+-    // OpenSpace Mac spike: no inotify on macOS; file watching is disabled
+-    _inotifyHandle = -1;
+-    _keepGoing = false;
++    initializeInternalApple();
+ #else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     _inotifyHandle = inotify_init();
+     _keepGoing = true;
+@@ -100,7 +98,9 @@ FileSystem::FileSystem() {
+ FileSystem::~FileSystem() {
+ #ifdef WIN32
+     deinitializeInternalWindows();
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    deinitializeInternalApple();
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+     deinitializeInternalLinux();
+ #endif // WIN32
+ }
+@@ -258,6 +258,8 @@ void FileSystem::triggerFilesystemEvents() {
+ #ifdef WIN32
+     // Sleeping for 0 milliseconds will trigger any pending asynchronous procedure calls
+     SleepEx(0, TRUE);
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    processAppleFileEvents();
+ #endif // WIN32
+ }
+ 
+diff --git a/src/filesystem/filesystem.linux.cpp b/src/filesystem/filesystem.linux.cpp
+index ddd3c3a..da6d388 100644
+--- a/src/filesystem/filesystem.linux.cpp
++++ b/src/filesystem/filesystem.linux.cpp
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__APPLE__)
+ 
+ #include <openspace/filesystem/filesystem.h>
+ 
+@@ -38,65 +38,11 @@
+ #include <pwd.h>
+ #include <regex>
+ #include <unistd.h>
+-#ifndef __APPLE__
+ #include <sys/inotify.h>
+-#endif // __APPLE__
+ #include <sys/param.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
+-#ifdef __APPLE__
+-// OpenSpace Mac spike: macOS has no inotify. File change notifications (used for hot
+-// reloading of shaders and assets) are disabled; listeners are recorded but never fire.
+-namespace {
+-    constexpr std::string_view _loggerCat = "FileSystem";
+-} // namespace
+-
+-namespace openspace::filesystem {
+-
+-int FileSystem::FileChangeInfo::NextIdentifier = 0;
+-
+-void FileSystem::initializeInternalLinux() {
+-    _inotifyHandle = -1;
+-    _keepGoing = false;
+-}
+-
+-void FileSystem::deinitializeInternalLinux() {
+-    _keepGoing = false;
+-    if (_t.joinable()) {
+-        _t.join();
+-    }
+-}
+-
+-int FileSystem::addFileListener(std::filesystem::path path,
+-                                File::FileChangedCallback callback)
+-{
+-    const int idx = FileChangeInfo::NextIdentifier;
+-    FileChangeInfo info = {
+-        .identifier = idx,
+-        .inotifyHandle = -1,
+-        .path = std::move(path),
+-        .callback = std::move(callback)
+-    };
+-    _trackedFiles.push_back(std::move(info));
+-    FileChangeInfo::NextIdentifier += 1;
+-    return idx;
+-}
+-
+-void FileSystem::removeFileListener(int callbackIdentifier) {
+-    for (size_t i = 0; i < _trackedFiles.size(); i += 1) {
+-        if (_trackedFiles[i].identifier == callbackIdentifier) {
+-            _trackedFiles.erase(_trackedFiles.begin() + i);
+-            return;
+-        }
+-    }
+-    LWARNING(std::format("Could not find callback identifier '{}'", callbackIdentifier));
+-}
+-
+-void FileSystem::inotifyWatcher() {}
+-
+-} // namespace openspace::filesystem
+-#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+ namespace {
+     constexpr std::string_view _loggerCat = "FileSystem";
+     constexpr uint32_t Mask =
+@@ -219,6 +165,5 @@ void FileSystem::inotifyWatcher() {
+ }
+ 
+ } // namespace openspace::filesystem
+-#endif // __APPLE__
+ 
+-#endif // WIN32
++#endif // !WIN32 && !__APPLE__
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,123 @@
+From 4c0e087aea652f89de7e57489f3b68c69020335b Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 16:37:37 -0500
+Subject: [PATCH] WebGui on macOS: Node.js for darwin-arm64, no CEF link
+ without CEF
+
+nodejs_support.cmake downloaded the Linux build of Node on every UNIX. Apple now gets
+node-v<version>-darwin-arm64.tar.gz, checked against the SHA-256 from nodejs.org's
+SHASUMS256.txt for 22.15.0; OPENSPACE_NODEJS_ARCHIVE may name a local copy instead of
+downloading. The module's code does not use CEF, so it links the CEF libraries only when
+the WebBrowser module made them. webgui.asset touches the CefWebGui properties only
+when that module exists, which removes two errors from every start without it.
+---
+ data/assets/util/webgui.asset             | 14 ++++++----
+ modules/webgui/CMakeLists.txt             |  5 +++-
+ modules/webgui/cmake/nodejs_support.cmake | 34 ++++++++++++++++++++---
+ 3 files changed, 43 insertions(+), 10 deletions(-)
+
+diff --git a/data/assets/util/webgui.asset b/data/assets/util/webgui.asset
+index 4958ff3..9bda221 100644
+--- a/data/assets/util/webgui.asset
++++ b/data/assets/util/webgui.asset
+@@ -88,7 +88,9 @@ asset.onInitialize(function()
+ 
+   -- The GUI contains date and simulation increment,
+   -- so let's remove these from the dashboard.
+-  if openspace.propertyValue("Modules.CefWebGui.Visible") then
++  -- The CefWebGui module is not built on every platform (macOS: no embedded browser yet)
++  local hasCefWebGui = openspace.hasProperty("Modules.CefWebGui.Visible")
++  if hasCefWebGui and openspace.propertyValue("Modules.CefWebGui.Visible") then
+     if openspace.hasProperty("Dashboard.Date.Enabled") then
+       openspace.setPropertyValueSingle("Dashboard.Date.Enabled", false)
+     end
+@@ -104,10 +106,12 @@ asset.onInitialize(function()
+   if guiCustomization.webguiDevelopmentMode then
+     port = 4690
+   end
+-  openspace.setPropertyValueSingle(
+-    "Modules.CefWebGui.GuiUrl",
+-    "http://127.0.0.1:" .. port .. "/gui"
+-  )
++  if hasCefWebGui then
++    openspace.setPropertyValueSingle(
++      "Modules.CefWebGui.GuiUrl",
++      "http://127.0.0.1:" .. port .. "/gui"
++    )
++  end
+ end)
+ 
+ asset.onDeinitialize(function()
+diff --git a/modules/webgui/CMakeLists.txt b/modules/webgui/CMakeLists.txt
+index 422d1dc..b562657 100644
+--- a/modules/webgui/CMakeLists.txt
++++ b/modules/webgui/CMakeLists.txt
+@@ -48,4 +48,7 @@ create_new_module(
+   ${HEADER_FILES} ${SOURCE_FILES}
+ )
+ 
+-set_modules_dependency_on_cef_libraries(${webgui_module})
++# The module's code does not use CEF; link it only when the WebBrowser module built it
++if (TARGET libcef_dll_wrapper)
++  set_modules_dependency_on_cef_libraries(${webgui_module})
++endif ()
+diff --git a/modules/webgui/cmake/nodejs_support.cmake b/modules/webgui/cmake/nodejs_support.cmake
+index 067d9bc..35fd04a 100644
+--- a/modules/webgui/cmake/nodejs_support.cmake
++++ b/modules/webgui/cmake/nodejs_support.cmake
+@@ -37,6 +37,15 @@ function(DownloadNodeJs version download_dir)
+       set(filename "${basename}.exe")
+       set(path "v${version}/win-x64/${filename}")
+     endif ()
++  elseif (APPLE)
++    # Only arm64 is checked. The hash is from nodejs.org's SHASUMS256.txt for 22.15.0.
++    set(basename "node-v${version}-darwin-arm64")
++    set(filename "${basename}.tar.gz")
++    set(path "v${version}/${filename}")
++    if ("${version}" STREQUAL "22.15.0")
++      set(expected_hash
++        "SHA256=92eb58f54d172ed9dee320b8450f1390db629d4262c936d5c074b25a110fed02")
++    endif ()
+   elseif (UNIX)
+     if (CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+       set(basename "node-v${version}-linux-arm64")
+@@ -64,15 +73,32 @@ function(DownloadNodeJs version download_dir)
+   set(NODEJS_DOWNLOAD_PATH "${download_dir}/${filename}")
+   set(NODEJS_DOWNLOAD_URL "https://nodejs.org/dist/${path}")
+ 
+-  # Download the binary distribution
+-  message(STATUS "Downloading Node.js: ${NODEJS_DOWNLOAD_PATH}")
+-  file(DOWNLOAD "${NODEJS_DOWNLOAD_URL}" "${NODEJS_DOWNLOAD_PATH}" SHOW_PROGRESS)
++  # Download the binary distribution, or copy it from OPENSPACE_NODEJS_ARCHIVE if that
++  # names a local copy of the same file, so that a rebuild needs no network
++  if (OPENSPACE_NODEJS_ARCHIVE AND EXISTS "${OPENSPACE_NODEJS_ARCHIVE}")
++    message(STATUS "Copying Node.js: ${OPENSPACE_NODEJS_ARCHIVE}")
++    file(COPY_FILE "${OPENSPACE_NODEJS_ARCHIVE}" "${NODEJS_DOWNLOAD_PATH}")
++  else ()
++    message(STATUS "Downloading Node.js: ${NODEJS_DOWNLOAD_PATH}")
++    file(DOWNLOAD "${NODEJS_DOWNLOAD_URL}" "${NODEJS_DOWNLOAD_PATH}" SHOW_PROGRESS)
++  endif ()
++  if (expected_hash)
++    string(REPLACE "=" ";" hash_parts "${expected_hash}")
++    list(GET hash_parts 0 hash_algorithm)
++    list(GET hash_parts 1 hash_value)
++    file(${hash_algorithm} "${NODEJS_DOWNLOAD_PATH}" actual_hash)
++    if (NOT "${actual_hash}" STREQUAL "${hash_value}")
++      file(REMOVE "${NODEJS_DOWNLOAD_PATH}")
++      message(FATAL_ERROR "Node.js archive ${filename} has ${hash_algorithm} "
++        "${actual_hash}, expected ${hash_value}")
++    endif ()
++  endif ()
+ 
+   message(STATUS "URL: ${NODEJS_DOWNLOAD_URL}")
+ 
+   # Extract the binary distribution for unix
+   if (UNIX)
+-    # Linux uses tar.xz
++    # Linux uses tar.xz, macOS tar.gz
+     message(STATUS "Extracting Node.js: ${NODEJS_DOWNLOAD_PATH} in ${download_dir}")
+     execute_process(
+       COMMAND tar xf ${NODEJS_DOWNLOAD_PATH}
+-- 
+2.54.0 (Apple Git-157)
+

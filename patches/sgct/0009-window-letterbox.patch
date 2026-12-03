@@ -1,0 +1,152 @@
+SGCT letterbox window option for the OpenSpace Mac port (P3b): draw the framebuffer into the
+largest centred rectangle of its own aspect ratio, black around it; keep a windowed window at
+that aspect ratio; keep the display's refresh rate in full screen. See P3b-KICKOFF.md step 2.
+
+diff -ruN a/include/sgct/config.h b/include/sgct/config.h
+--- a/include/sgct/config.h	2026-11-18 13:55:44
++++ b/include/sgct/config.h	2026-11-18 13:55:44
+@@ -394,6 +394,9 @@
+     std::optional<bool> shouldAutoiconify;
+     std::optional<bool> hideMouseCursor;
+     std::optional<bool> isFloating;
++    /// Draw the framebuffer into the largest centred rectangle of its own aspect
++    /// ratio, black around it, and keep a windowed window at that aspect ratio
++    std::optional<bool> letterbox;
+     std::optional<bool> alwaysRender;
+     std::optional<bool> isHidden;
+     std::optional<bool> takeScreenshot;
+diff -ruN a/include/sgct/window.h b/include/sgct/window.h
+--- a/include/sgct/window.h	2026-11-18 13:55:44
++++ b/include/sgct/window.h	2026-11-18 13:55:44
+@@ -396,6 +396,10 @@
+     bool _isFullScreen;
+     bool _shouldAutoiconify;
+     bool _isFloating;
++    bool _letterbox;
++    /// Last drawn rectangle in the window (x, y, w, h) and window pixel size, for logging
++    glm::ivec4 _letterboxRect = glm::ivec4(-1);
++    glm::ivec2 _letterboxWin = glm::ivec2(-1);
+     bool _shouldRenderWhileHidden;
+     uint8_t _nAASamples;
+     bool _useFXAA;
+diff -ruN a/sgct.schema.json b/sgct.schema.json
+--- a/sgct.schema.json	2026-11-18 13:55:44
++++ b/sgct.schema.json	2026-11-18 13:55:44
+@@ -454,6 +454,7 @@
+         "autoiconify": { "type": "boolean" },
+         "hidemousecursor": { "type": "boolean" },
+         "floating": { "type": "boolean" },
++        "letterbox": { "type": "boolean" },
+         "alwaysrender": { "type": "boolean" },
+         "hidden": { "type": "boolean" },
+         "takescreenshot": { "type": "boolean" },
+diff -ruN a/src/config.cpp b/src/config.cpp
+--- a/src/config.cpp	2026-11-18 13:55:44
++++ b/src/config.cpp	2026-11-18 13:55:44
+@@ -1745,6 +1745,7 @@
+     parseValue(j, "fullscreen", w.isFullScreen);
+     parseValue(j, "autoiconify", w.shouldAutoiconify);
+     parseValue(j, "floating", w.isFloating);
++    parseValue(j, "letterbox", w.letterbox);
+     parseValue(j, "alwaysrender", w.alwaysRender);
+     parseValue(j, "hidden", w.isHidden);
+ 
+@@ -1878,6 +1879,10 @@
+ 
+     if (w.isFloating.has_value()) {
+         j["floating"] = *w.isFloating;
++    }
++
++    if (w.letterbox.has_value()) {
++        j["letterbox"] = *w.letterbox;
+     }
+ 
+     if (w.alwaysRender.has_value()) {
+diff -ruN a/src/window.cpp b/src/window.cpp
+--- a/src/window.cpp	2026-11-18 13:55:44
++++ b/src/window.cpp	2026-11-18 13:55:44
+@@ -540,6 +540,7 @@
+     , _isFullScreen(window.isFullScreen.value_or(false))
+     , _shouldAutoiconify(window.shouldAutoiconify.value_or(false))
+     , _isFloating(window.isFloating.value_or(false))
++    , _letterbox(window.letterbox.value_or(false))
+     , _shouldRenderWhileHidden(window.alwaysRender.value_or(false))
+     , _nAASamples(window.msaa.value_or(1))
+     , _useFXAA(window.useFxaa.value_or(false))
+@@ -846,6 +847,9 @@
+         glfwWindowHint(GLFW_RED_BITS, currentMode->redBits);
+         glfwWindowHint(GLFW_GREEN_BITS, currentMode->greenBits);
+         glfwWindowHint(GLFW_BLUE_BITS, currentMode->blueBits);
++        // Ask for the display's current refresh rate too. Left at GLFW_DONT_CARE, GLFW
++        // picks the highest rate the display offers and changes the display's mode to it
++        glfwWindowHint(GLFW_REFRESH_RATE, currentMode->refreshRate);
+     }
+ 
+     // Create a windowed window where it belongs. Created on the main display and moved
+@@ -957,6 +961,10 @@
+         if (_windowPos) {
+             glfwSetWindowPos(_windowHandle, _windowPos->x, _windowPos->y);
+         }
++        if (_letterbox) {
++            // Keep the window at the framebuffer's aspect ratio when it is resized
++            glfwSetWindowAspectRatio(_windowHandle, _framebufferRes.x, _framebufferRes.y);
++        }
+         glfwSetWindowSizeCallback(
+             _windowHandle,
+             [](GLFWwindow* window, int width, int height) {
+@@ -1389,8 +1397,47 @@
+         static_cast<int>(std::ceil(scale().y * _windowSize.y))
+     );
+ 
++    // Letterbox: the framebuffer in the largest centred rectangle of its own aspect
++    // ratio; the clear below covers the whole window, so the rest stays black
++    glm::ivec4 rect = glm::ivec4(0, 0, size.x, size.y);
++    if (_letterbox) {
++        const double fa = static_cast<double>(_framebufferRes.x) / _framebufferRes.y;
++        int w = size.x;
++        int h = static_cast<int>(std::lround(w / fa));
++        if (h > size.y) {
++            h = size.y;
++            w = static_cast<int>(std::lround(h * fa));
++        }
++        rect = glm::ivec4((size.x - w) / 2, (size.y - h) / 2, w, h);
++        if (rect != _letterboxRect || size != _letterboxWin) {
++            _letterboxRect = rect;
++            _letterboxWin = size;
++            int px = 0;
++            int py = 0;
++            glfwGetWindowPos(_windowHandle, &px, &py);
++            GLFWmonitor* m = glfwGetWindowMonitor(_windowHandle);
++            const char* mname = m ? glfwGetMonitorName(m) : "(windowed)";
++            Log::Info(std::format(
++                "Window {}: letterbox window_px={}x{} rect={},{},{}x{} master={}x{} "
++                "scale={:.4f} fullscreen_monitor={} pos={},{}",
++                _id, size.x, size.y, rect.x, rect.y, rect.z, rect.w,
++                _framebufferRes.x, _framebufferRes.y,
++                static_cast<double>(rect.w) / _framebufferRes.y, mname, px, py
++            ));
++            if (rect.w != _framebufferRes.y) {
++                Log::Warning(std::format(
++                    "Window {}: the {}x{} master is drawn {} into a {}x{} rectangle",
++                    _id, _framebufferRes.x, _framebufferRes.y,
++                    rect.w < _framebufferRes.y ? "scaled down" : "scaled up",
++                    rect.z, rect.w
++                ));
++            }
++        }
++    }
++
+     glViewport(0, 0, size.x, size.y);
+     setAndClearBuffer(*this, BufferMode::BackBufferBlack, frustum);
++    glViewport(rect.x, rect.y, rect.z, rect.w);
+ 
+     bool maskShaderSet = false;
+     const std::vector<std::unique_ptr<Viewport>>& vps = _viewports;
+@@ -1432,6 +1479,7 @@
+                 BufferMode::BackBufferBlack,
+                 FrustumMode::StereoRight
+             );
++            glViewport(rect.x, rect.y, rect.z, rect.w);
+ 
+             glBindTextureUnit(0, _frameBufferTextures.rightEye);
+             std::for_each(vps.begin(), vps.end(), std::mem_fn(&Viewport::renderWarpMesh));

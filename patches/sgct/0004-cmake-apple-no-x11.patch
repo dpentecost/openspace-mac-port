@@ -1,0 +1,14 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index c7d532ab..9899bea1 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -231,6 +231,9 @@ target_compile_definitions(sgct
+ 
+ if (WIN32)
+   target_link_libraries(sgct PRIVATE ws2_32)
++elseif (APPLE) # OpenSpace Mac spike: no X11; GLFW brings its own frameworks
++  find_package(Threads REQUIRED)
++  target_link_libraries(sgct PRIVATE Threads::Threads)
+ else () # Linux
+   find_package(X11 REQUIRED)
+   find_package(Threads REQUIRED)

@@ -1,0 +1,10 @@
+{
+  "name": "glfw3",
+  "version-string": "3.6.0-osmac-92dcf4c",
+  "description": "GLFW master 92dcf4c with OpenSpace Mac port patches (EGL on CAMetalLayer; present-opaque on Cocoa), built from the work tree; libEGL path compiled in.",
+  "license": "Zlib",
+  "dependencies": [
+    { "name": "vcpkg-cmake", "host": true },
+    { "name": "vcpkg-cmake-config", "host": true }
+  ]
+}

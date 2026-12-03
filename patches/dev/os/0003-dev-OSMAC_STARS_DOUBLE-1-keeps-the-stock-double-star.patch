@@ -1,0 +1,41 @@
+From 4e2b0ca968367a75be4db8bbae39780e13697357 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 12 Nov 2026 11:02:19 -0500
+Subject: [PATCH 3/9] dev: OSMAC_STARS_DOUBLE=1 keeps the stock double star
+ shaders under NO_GPU_DOUBLE
+
+P0 check 3: isolates the compat patch's float star path as the cause (or
+not) of stars about 3% dimmer overall and 13% for one bright star.
+---
+ modules/space/rendering/renderablestars.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/modules/space/rendering/renderablestars.cpp b/modules/space/rendering/renderablestars.cpp
+index f48b973..1d7c19c 100644
+--- a/modules/space/rendering/renderablestars.cpp
++++ b/modules/space/rendering/renderablestars.cpp
+@@ -743,6 +743,10 @@ RenderableStars::RenderableStars(const Dictionary& dictionary)
+         p.staticFilterReplacement.value_or(_staticFilterReplacementValue);
+ 
+     _gpuSupportsDouble = !checkNoGpuDoubleEnv().enabled;
++    // Port dev switch (P0 check 3): stock double star shaders under NO_GPU_DOUBLE
++    if (const char* e = std::getenv("OSMAC_STARS_DOUBLE"); e && *e == '1') {
++        _gpuSupportsDouble = true;
++    }
+ }
+ 
+ std::pair<glm::mat4, glm::mat4> RenderableStars::splitDmat4(const glm::dmat4& m) {
+@@ -763,6 +767,10 @@ std::pair<glm::mat4, glm::mat4> RenderableStars::splitDmat4(const glm::dmat4& m)
+ void RenderableStars::initializeGL() {
+     const EnvCheckResult env = checkNoGpuDoubleEnv();
+     _gpuSupportsDouble = !env.enabled;
++    if (const char* e = std::getenv("OSMAC_STARS_DOUBLE"); e && *e == '1') {
++        LINFO("OSMAC_STARS_DOUBLE=1: stars use the double-precision shaders");
++        _gpuSupportsDouble = true;
++    }
+ 
+     if (_gpuSupportsDouble) {
+         if (!env.varName.empty()) {
+-- 
+2.54.0 (Apple Git-157)
+

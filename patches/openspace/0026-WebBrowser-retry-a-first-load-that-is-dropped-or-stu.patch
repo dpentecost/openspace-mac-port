@@ -1,0 +1,124 @@
+From 4ed69914b977a2e215444001638d67d3e49e6c8f Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 23:39:02 -0500
+Subject: [PATCH] WebBrowser: retry a first load that is dropped or stuck
+
+On macOS (CEF 127, Chrome runtime) the sky browser's first load of the AAS WWT page
+stayed pending for good: IsLoading() true, no URL committed, the page about:blank. The
+same request made later succeeded. BrowserInstance remembers the requested URL and, once
+per frame from ScreenSpaceBrowser::update, loads it again if the browser is idle on a
+blank page or has had no URL committed for 10 s, at most five times.
+---
+ modules/webbrowser/include/browserinstance.h  | 14 +++++++++
+ modules/webbrowser/src/browserinstance.cpp    | 29 +++++++++++++++++++
+ modules/webbrowser/src/screenspacebrowser.cpp |  1 +
+ 3 files changed, 44 insertions(+)
+
+diff --git a/modules/webbrowser/include/browserinstance.h b/modules/webbrowser/include/browserinstance.h
+index e095022..b9e29b0 100644
+--- a/modules/webbrowser/include/browserinstance.h
++++ b/modules/webbrowser/include/browserinstance.h
+@@ -26,6 +26,7 @@
+ #define __OPENSPACE_MODULE_WEBBROWSER__BROWSER_INSTANCE_H__
+ 
+ #include <openspace/glm.h>
++#include <chrono>
+ #include <string>
+ 
+ #ifdef _MSC_VER
+@@ -64,6 +65,15 @@ public:
+ 
+     void loadUrl(const std::string& url);
+ 
++    /**
++     * Loads the URL last given to loadUrl again if the browser has dropped it (not
++     * loading, still on a blank page) or the load is stuck (still loading with no URL
++     * committed after 10 s). Seen on macOS with the Chrome runtime: the first https load
++     * of a new browser could stay pending for good while the same request made later
++     * succeeded. Call once per frame; gives up after a few attempts.
++     */
++    void retryLostLoad();
++
+     /**
+      * Load a local file.
+      *
+@@ -128,6 +138,10 @@ private:
+     CefRefPtr<CefBrowser> _browser;
+     bool _isInitialized = false;
+     double _zoomLevel = 1.0;
++    /// The URL last requested by loadUrl and the number of times it was retried
++    std::string _requestedUrl;
++    int _nLoadRetries = 0;
++    std::chrono::steady_clock::time_point _loadRequestTime;
+ };
+ 
+ } // namespace openspace
+diff --git a/modules/webbrowser/src/browserinstance.cpp b/modules/webbrowser/src/browserinstance.cpp
+index 580c812..8ec6cca 100644
+--- a/modules/webbrowser/src/browserinstance.cpp
++++ b/modules/webbrowser/src/browserinstance.cpp
+@@ -35,6 +35,7 @@
+ #include <openspace/logging/logmanager.h>
+ #include <openspace/misc/assert.h>
+ #include <openspace/misc/profiling.h>
++#include <chrono>
+ #include <cmath>
+ #include <filesystem>
+ #include <string_view>
+@@ -99,6 +100,9 @@ void BrowserInstance::loadUrl(const std::string& url) {
+ 
+     if (!url.empty()) {
+         LDEBUG(std::format("Loading URL '{}'", url));
++        _requestedUrl = url;
++        _nLoadRetries = 0;
++        _loadRequestTime = std::chrono::steady_clock::now();
+         _browser->GetMainFrame()->LoadURL(url);
+     }
+     else {
+@@ -106,6 +110,31 @@ void BrowserInstance::loadUrl(const std::string& url) {
+     }
+ }
+ 
++void BrowserInstance::retryLostLoad() {
++    constexpr int MaxRetries = 5;
++    constexpr std::chrono::seconds StuckAfter = std::chrono::seconds(10);
++    if (_requestedUrl.empty() || _nLoadRetries >= MaxRetries) {
++        return;
++    }
++    // Committed URL: empty while the first navigation is pending, "about:blank" if the
++    // browser stayed on its initial page
++    const std::string current = _browser->GetMainFrame()->GetURL().ToString();
++    if (!current.empty() && current != "about:blank") {
++        return;
++    }
++    const bool isLost = !_browser->IsLoading();
++    const bool isStuck = std::chrono::steady_clock::now() - _loadRequestTime > StuckAfter;
++    if (isLost || isStuck) {
++        _nLoadRetries += 1;
++        _loadRequestTime = std::chrono::steady_clock::now();
++        LDEBUG(std::format(
++            "Loading URL '{}' again (attempt {}): the first request was {}",
++            _requestedUrl, _nLoadRetries, isLost ? "dropped" : "stuck"
++        ));
++        _browser->GetMainFrame()->LoadURL(_requestedUrl);
++    }
++}
++
+ bool BrowserInstance::loadLocalPath(std::string path) {
+     if (!std::filesystem::is_regular_file(path)) {
+         LDEBUG(std::format("Could not find path '{}', verify that it is correct", path));
+diff --git a/modules/webbrowser/src/screenspacebrowser.cpp b/modules/webbrowser/src/screenspacebrowser.cpp
+index 967a5de..a3b702a 100644
+--- a/modules/webbrowser/src/screenspacebrowser.cpp
++++ b/modules/webbrowser/src/screenspacebrowser.cpp
+@@ -213,6 +213,7 @@ void ScreenSpaceBrowser::update() {
+         _browserInstance->loadUrl(_url);
+         _isUrlDirty = false;
+     }
++    _browserInstance->retryLostLoad();
+ 
+     if (_isDimensionsDirty) {
+         _browserInstance->reshape(_dimensions.value());
+-- 
+2.54.0 (Apple Git-157)
+

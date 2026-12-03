@@ -1,0 +1,162 @@
+From fe20866fbd783a62262d379343bde294adf5364d Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 18:28:51 -0500
+Subject: [PATCH 35/36] macOS: find the Vulkan driver and the CEF framework
+ inside the app bundle at run time
+
+Patch 0016 forced VK_DRIVER_FILES to a folder fixed when building, and patch 0025 found
+CEF's framework and helper apps in a folder fixed when building. In an app bundle both
+are computed from the executable's own path (_NSGetExecutablePath):
+
+- the Vulkan driver manifests in Contents/Resources/vulkan/icd.d, set before any
+  graphics call, still clearing VK_ADD_DRIVER_FILES and VK_ICD_FILENAMES, so an
+  installed MoltenVK is never used;
+- CEF's framework and the helper apps in Contents/Frameworks.
+
+Outside an app bundle (the work tree) the build-time folders are used, as before.
+
+Upstream would:
+- not need the Vulkan part (OpenSpace upstream does not select a Vulkan driver), and take
+  CEF's location from the platform's bundle API.
+---
+ apps/OpenSpace/main.cpp                 | 32 ++++++++++++++++++++++---
+ modules/webbrowser/include/cefhost.h    |  8 +++++++
+ modules/webbrowser/src/cefhost.cpp      | 24 ++++++++++++++++++-
+ modules/webbrowser/webbrowsermodule.cpp |  2 +-
+ 4 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 1d1c021..72f6aa9 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -62,6 +62,11 @@
+ #include <sgct/user.h>
+ #include <sgct/window.h>
+ #include <stb_image.h>
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#include <climits>
++#include <filesystem>
++#endif // __APPLE__
+ #include <chrono>
+ #include <cstdint>
+ #include <cstdio>
+@@ -1349,11 +1354,32 @@ int main(int argc, char* argv[]) {
+     setenv("NO_GPU_DOUBLE", "1", 0);
+     setenv("MESA_KK_SAFE_MATH", "1", 0);
+     setenv("EGL_PLATFORM", "surfaceless", 0);
++    // The Vulkan driver: in an app bundle, the manifest folder inside it
++    // (Contents/Resources/vulkan/icd.d, found from this executable's own path); otherwise
++    // the folder set when building. Either way no other installed driver (MoltenVK) is used
++    {
++        std::string driverFiles;
++        char exe[PATH_MAX] = {};
++        uint32_t exeSize = sizeof(exe);
++        char real[PATH_MAX] = {};
++        if (_NSGetExecutablePath(exe, &exeSize) == 0 && realpath(exe, real)) {
++            const std::filesystem::path icd = std::filesystem::path(real).parent_path() /
++                ".." / "Resources" / "vulkan" / "icd.d";
++            if (std::filesystem::is_directory(icd)) {
++                driverFiles = std::filesystem::weakly_canonical(icd).string();
++            }
++        }
+ #ifdef OPENSPACE_MACOS_VK_DRIVER_FILES
+-    setenv("VK_DRIVER_FILES", OPENSPACE_MACOS_VK_DRIVER_FILES, 1);
+-    unsetenv("VK_ADD_DRIVER_FILES");
+-    unsetenv("VK_ICD_FILENAMES");
++        if (driverFiles.empty()) {
++            driverFiles = OPENSPACE_MACOS_VK_DRIVER_FILES;
++        }
+ #endif // OPENSPACE_MACOS_VK_DRIVER_FILES
++        if (!driverFiles.empty()) {
++            setenv("VK_DRIVER_FILES", driverFiles.c_str(), 1);
++            unsetenv("VK_ADD_DRIVER_FILES");
++            unsetenv("VK_ICD_FILENAMES");
++        }
++    }
+     std::cerr << "[macOS] NO_GPU_DOUBLE=" << std::getenv("NO_GPU_DOUBLE")
+         << " MESA_KK_SAFE_MATH=" << std::getenv("MESA_KK_SAFE_MATH")
+         << " EGL_PLATFORM=" << std::getenv("EGL_PLATFORM")
+diff --git a/modules/webbrowser/include/cefhost.h b/modules/webbrowser/include/cefhost.h
+index 41ca381..8bf4ba8 100644
+--- a/modules/webbrowser/include/cefhost.h
++++ b/modules/webbrowser/include/cefhost.h
+@@ -25,10 +25,18 @@
+ #ifndef __OPENSPACE_MODULE_WEBBROWSER___CEF_HOST___H__
+ #define __OPENSPACE_MODULE_WEBBROWSER___CEF_HOST___H__
+ 
++#include <filesystem>
+ #include <string>
+ 
+ namespace openspace {
+ 
++#ifdef __APPLE__
++/// macOS port: the folder holding the CEF framework and the helper apps. In an app bundle,
++/// Contents/Frameworks (found from this executable's own path); otherwise the folder set
++/// when building (bin/Frameworks)
++std::filesystem::path cefMacFrameworksDir();
++#endif // __APPLE__
++
+ class CefHost {
+ public:
+     CefHost(const std::string& helperLocation, bool enableRemoteDebugging);
+diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
+index 4326158..9b95790 100644
+--- a/modules/webbrowser/src/cefhost.cpp
++++ b/modules/webbrowser/src/cefhost.cpp
+@@ -56,8 +56,30 @@ namespace {
+     constexpr std::string_view _loggerCat = "CefHost";
+ } // namespace
+ 
++#ifdef __APPLE__
++#include <mach-o/dyld.h>
++#include <climits>
++#include <cstdlib>
++#endif // __APPLE__
++
+ namespace openspace {
+ 
++#ifdef __APPLE__
++std::filesystem::path cefMacFrameworksDir() {
++    char exe[PATH_MAX] = {};
++    uint32_t size = sizeof(exe);
++    char real[PATH_MAX] = {};
++    if (_NSGetExecutablePath(exe, &size) == 0 && realpath(exe, real)) {
++        const std::filesystem::path bundled =
++            std::filesystem::path(real).parent_path().parent_path() / "Frameworks";
++        if (std::filesystem::exists(bundled / "Chromium Embedded Framework.framework")) {
++            return bundled;
++        }
++    }
++    return OPENSPACE_CEF_MAC_FRAMEWORKS_DIR;
++}
++#endif // __APPLE__
++
+ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging) {
+     LDEBUG("Initializing CEF...");
+ 
+@@ -65,7 +87,7 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+     // macOS: load the CEF framework before anything calls into it (CefString included).
+     // OpenSpace is not an app bundle, so the framework sits beside the helper apps (see
+     // the module's CMakeLists.txt) rather than in a bundle's Frameworks folder
+-    const std::filesystem::path frameworks = OPENSPACE_CEF_MAC_FRAMEWORKS_DIR;
++    const std::filesystem::path frameworks = cefMacFrameworksDir();
+     const std::filesystem::path framework =
+         frameworks / "Chromium Embedded Framework.framework";
+     const std::filesystem::path library = framework / "Chromium Embedded Framework";
+diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
+index 966bdfa..19a9ab3 100644
+--- a/modules/webbrowser/webbrowsermodule.cpp
++++ b/modules/webbrowser/webbrowsermodule.cpp
+@@ -91,7 +91,7 @@ namespace {
+ 
+ #ifdef __APPLE__
+         const std::filesystem::path execLocation =
+-            std::filesystem::path(OPENSPACE_CEF_MAC_FRAMEWORKS_DIR) / SubprocessPath;
++            cefMacFrameworksDir() / SubprocessPath;
+ #else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+         const std::filesystem::path execLocation = absPath(std::format(
+             "${{BIN}}/{}", SubprocessPath
+-- 
+2.54.0 (Apple Git-157)
+

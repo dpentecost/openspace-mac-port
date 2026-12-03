@@ -1,0 +1,109 @@
+diff --git a/calibrator/main.cpp b/calibrator/main.cpp
+index 099bfb96..6d0377c7 100644
+--- a/calibrator/main.cpp
++++ b/calibrator/main.cpp
+@@ -9,6 +9,17 @@
+ #include <sgct/sgct.h>
+ #include <sgct/glm.h>
+ #include <sgct/opengl.h>
++#ifdef __APPLE__
++// OpenSpace Mac spike instrumentation (patch 0008): fps and window/framebuffer/
++// drawable sizes, and SPIKE_SECONDS=<n> to quit after n seconds.
++#define GLFW_INCLUDE_NONE
++#include <GLFW/glfw3.h>
++#define GLFW_EXPOSE_NATIVE_COCOA
++#include <GLFW/glfw3native.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
++#include <cstdlib>
++#endif // __APPLE__
+ #include <filesystem>
+ #include <numeric>
+ #include <thread>
+@@ -553,7 +564,86 @@ void draw2D(const RenderData& data) {
+ #endif // SGCT_HAS_TEXT
+ }
+ 
++#ifdef __APPLE__
++namespace {
++    struct SpikeSize { double w; double h; };
++
++    void spikeLogSizes(GLFWwindow* w) {
++        int ww = 0, wh = 0, fw = 0, fh = 0;
++        glfwGetWindowSize(w, &ww, &wh);
++        glfwGetFramebufferSize(w, &fw, &fh);
++        id nsw = glfwGetCocoaWindow(w);
++        auto send = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
++        id view = send(nsw, sel_registerName("contentView"));
++        id layer = send(view, sel_registerName("layer"));
++        SpikeSize ds = { 0.0, 0.0 };
++        if (layer && class_getInstanceMethod(object_getClass(layer), sel_registerName("drawableSize"))) {
++            ds = reinterpret_cast<SpikeSize (*)(id, SEL)>(objc_msgSend)(
++                layer, sel_registerName("drawableSize")
++            );
++        }
++        Log::Info(std::format(
++            "[spike] window {}x{} pt, framebuffer {}x{} px, layer {} drawableSize {}x{}",
++            ww, wh, fw, fh, layer ? object_getClassName(layer) : "(none)", ds.w, ds.h
++        ));
++    }
++
++    void spikeInstrument() {
++        static bool init = false;
++        static double limit = 0.0;
++        static double t0 = 0.0;
++        static double tLast = 0.0;
++        static double maxDt = 0.0;
++        static double prev = 0.0;
++        static int frames = 0;
++        static int totalFrames = 0;
++        const double t = glfwGetTime();
++        if (!init) {
++            init = true;
++            const char* env = std::getenv("SPIKE_SECONDS");
++            limit = env ? std::atof(env) : 0.0;
++            t0 = tLast = prev = t;
++            const auto& wins = ClusterManager::instance().thisNode().windows();
++            if (!wins.empty()) {
++                spikeLogSizes(wins.front()->windowHandle());
++            }
++            Log::Info(std::format(
++                "[spike] swap interval setting {}", Engine::instance().settings().swapInterval
++            ));
++            return;
++        }
++        frames++;
++        totalFrames++;
++        maxDt = std::max(maxDt, t - prev);
++        prev = t;
++        if (t - tLast >= 1.0) {
++            Log::Info(std::format(
++                "[spike] {:.1f} fps, mean frame {:.2f} ms, max frame {:.2f} ms",
++                frames / (t - tLast), 1000.0 * (t - tLast) / frames, 1000.0 * maxDt
++            ));
++            frames = 0;
++            maxDt = 0.0;
++            tLast = t;
++        }
++        if (limit > 0.0 && t - t0 >= limit) {
++            Log::Info(std::format(
++                "[spike] {} frames in {:.2f} s = {:.1f} fps overall",
++                totalFrames, t - t0, totalFrames / (t - t0)
++            ));
++            const auto& wins = ClusterManager::instance().thisNode().windows();
++            if (!wins.empty()) {
++                spikeLogSizes(wins.front()->windowHandle());
++            }
++            Engine::instance().terminate();
++        }
++    }
++} // namespace
++#endif // __APPLE__
++
+ void postDraw() {
++#ifdef __APPLE__
++    spikeInstrument();
++#endif // __APPLE__
+     if (runTests) {
+         frameNumber++;
+         Log::Info(std::format("Frame: {}", frameNumber));

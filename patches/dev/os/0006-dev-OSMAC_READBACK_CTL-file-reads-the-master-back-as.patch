@@ -1,0 +1,309 @@
+From 58b808600aa2251e32010d4faf89da33cda3f6b7 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Mon, 16 Nov 2026 11:09:28 -0500
+Subject: [PATCH 6/9] dev: OSMAC_READBACK_CTL=<file> reads the master back as
+ SGCT's NDI output does
+
+OpenSpace Mac port dev probe (P3a step 4), not for upstream. Modes from the
+control file: off, pbo (three rotating pixel buffers, as SGCT_HAS_NDI), pbocopy
+(and a copy to host memory), sync (straight into host memory), and fence4,
+fence6 (a ring of 4 or 6 buffers with fences, mapping only finished ones; P3a
+ruling). OSMAC_READBACK_LOG=<file> logs per frame the CPU time spent in the
+probe, and for fenced modes frames copied, delivered, superseded and dropped,
+and the age of each delivered frame.
+---
+ apps/OpenSpace/main.cpp | 261 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 261 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index d06291f..72e0575 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -71,9 +71,12 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <format>
+ #include <iostream>
++#include <string>
+ #include <string_view>
++#include <vector>
+ 
+ #ifdef WIN32
+ #include <Windows.h>
+@@ -731,6 +734,263 @@ namespace frametiming {
+     }
+ } // namespace frametiming
+ 
++// OpenSpace Mac port dev probe (P3a step 4, not for upstream): the cost of reading the
++// first window's final frame (the fisheye master) back to the CPU, the way SGCT's NDI
++// output does it. OSMAC_READBACK_CTL names a control file, read every 30 frames; its
++// first word is the mode:
++//   off      nothing (also when the file is missing)
++//   pbo      SGCT's NDI path: three pixel buffers in rotation; this frame's texture into
++//            one, last frame's mapped, the one before unmapped (window.cpp, SGCT_HAS_NDI)
++//   pbocopy  as pbo, and the mapped frame copied to host memory (what a sender would do)
++//   sync     glGetTextureImage straight into host memory (waits for the GPU)
++//   fence4, fence6  a ring of 4 or 6 buffers with fences, never mapping one the GPU
++//            has not finished (P3a ruling on the readback stop); always copies to host
++// OSMAC_READBACK_LOG names a file for "R,<unix s>,<mode>,<CPU ms in the probe>" lines;
++// fence modes add ",<copied>,<delivered>,<superseded>,<dropped>,<age frames>,<age ms>".
++namespace osmacReadback {
++    struct Slot {
++        GLsync fence = nullptr;
++        int64_t frame = 0;
++        double time = 0.0;
++    };
++
++    struct State {
++        bool checked = false;
++        std::string ctl;
++        std::FILE* log = nullptr;
++        std::string mode = "off";
++        int poll = 0;
++        GLuint pbo[3] = {};
++        int frame = 0;
++        int w = 0;
++        int h = 0;
++        std::vector<unsigned char> host;
++        int64_t counter = 0;
++        std::vector<Slot> ring;
++        std::vector<GLuint> ringPbo;
++    };
++    State S;
++
++    void readMode() {
++        std::string m = "off";
++        if (std::FILE* f = std::fopen(S.ctl.c_str(), "r")) {
++            char buf[32] = {};
++            if (std::fscanf(f, "%31s", buf) == 1) {
++                m = buf;
++            }
++            std::fclose(f);
++        }
++        if (m != S.mode) {
++            LINFOC("Readback", std::format("[readback] mode {} -> {}", S.mode, m));
++            if (S.mode == "pbo" || S.mode == "pbocopy") {
++                // leave no buffer mapped
++                for (int i = 0; i < 3; i++) {
++                    glBindBuffer(GL_PIXEL_PACK_BUFFER, S.pbo[i]);
++                    GLint mapped = 0;
++                    glGetBufferParameteriv(GL_PIXEL_PACK_BUFFER, GL_BUFFER_MAPPED, &mapped);
++                    if (mapped) {
++                        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++                    }
++                }
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++            }
++            // a fresh ring for every fenced window: no frame from an earlier window
++            for (Slot& sl : S.ring) {
++                if (sl.fence) {
++                    glDeleteSync(sl.fence);
++                }
++            }
++            if (!S.ringPbo.empty()) {
++                glDeleteBuffers(static_cast<GLsizei>(S.ringPbo.size()), S.ringPbo.data());
++            }
++            S.ring.clear();
++            S.ringPbo.clear();
++            S.mode = m;
++            S.frame = 0;
++        }
++    }
++
++    // fence<N>: a ring of N pixel buffers with a fence after each copy (P3a ruling).
++    // Each frame: poll the pending fences with timeout 0 and no flush; if any have
++    // signalled, map the newest, copy it to host memory and unmap (delivered), and free
++    // the older ready ones (superseded); then copy this frame into a free buffer, or
++    // skip the copy if none is free (dropped).
++    void ring(GLuint tex, GLsizei size, int n, int& delivered, int& superseded,
++              int& dropped, int& copied, int64_t& ageFrames, double& ageMs)
++    {
++        if (static_cast<int>(S.ring.size()) != n) {
++            for (Slot& s : S.ring) {
++                if (s.fence) {
++                    glDeleteSync(s.fence);
++                }
++            }
++            if (!S.ringPbo.empty()) {
++                glDeleteBuffers(static_cast<GLsizei>(S.ringPbo.size()), S.ringPbo.data());
++            }
++            S.ring.assign(n, Slot());
++            S.ringPbo.assign(n, 0);
++            glCreateBuffers(n, S.ringPbo.data());
++            for (int i = 0; i < n; i++) {
++                glNamedBufferData(S.ringPbo[i], size, nullptr, GL_STREAM_READ);
++            }
++        }
++        int newest = -1;
++        std::vector<int> ready;
++        for (int i = 0; i < n; i++) {
++            Slot& s = S.ring[i];
++            if (!s.fence) {
++                continue;
++            }
++            const GLenum r = glClientWaitSync(s.fence, SyncObjectMask::GL_NONE_BIT, 0);
++            if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) {
++                ready.push_back(i);
++                if (newest < 0 || s.frame > S.ring[newest].frame) {
++                    newest = i;
++                }
++            }
++        }
++        for (int i : ready) {
++            Slot& s = S.ring[i];
++            if (i == newest) {
++                void* src = glMapNamedBufferRange(S.ringPbo[i], 0, size, GL_MAP_READ_BIT);
++                if (src) {
++                    std::memcpy(S.host.data(), src, static_cast<size_t>(size));
++                }
++                glUnmapNamedBuffer(S.ringPbo[i]);
++                delivered = 1;
++                ageFrames = S.counter - s.frame;
++                ageMs = 1000.0 * (frametiming::unixNow() - s.time);
++            }
++            else {
++                superseded++;
++            }
++            glDeleteSync(s.fence);
++            s.fence = nullptr;
++        }
++        int free = -1;
++        for (int i = 0; i < n; i++) {
++            if (!S.ring[i].fence) {
++                free = i;
++                break;
++            }
++        }
++        if (free < 0) {
++            dropped = 1;
++            return;
++        }
++        glBindBuffer(GL_PIXEL_PACK_BUFFER, S.ringPbo[free]);
++        glGetTextureImage(tex, 0, GL_RGBA, GL_UNSIGNED_BYTE, size, nullptr);
++        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++        S.ring[free].fence = glFenceSync(
++            GL_SYNC_GPU_COMMANDS_COMPLETE, static_cast<GLbitfield>(0)
++        );
++        S.ring[free].frame = S.counter;
++        S.ring[free].time = frametiming::unixNow();
++        copied = 1;
++    }
++
++    void frame() {
++        if (!S.checked) {
++            S.checked = true;
++            const char* c = std::getenv("OSMAC_READBACK_CTL");
++            if (c && *c) {
++                S.ctl = c;
++            }
++            const char* l = std::getenv("OSMAC_READBACK_LOG");
++            if (!S.ctl.empty() && l && *l) {
++                S.log = std::fopen(l, "w");
++            }
++        }
++        if (S.ctl.empty()) {
++            return;
++        }
++        if (S.poll++ % 30 == 0) {
++            readMode();
++        }
++        S.counter++;
++        if (S.mode == "off") {
++            return;
++        }
++        const auto t0 = std::chrono::steady_clock::now();
++        sgct::Window& window = *sgct::Engine::instance().windows().front();
++        const GLuint tex = window.frameBufferTextureEye(sgct::Eye::MonoOrLeft);
++        const glm::ivec2 res = window.framebufferResolution();
++        const GLsizei size = res.x * res.y * 4;
++        if (S.pbo[0] == 0 || res.x != S.w || res.y != S.h) {
++            if (S.pbo[0] == 0) {
++                glCreateBuffers(3, S.pbo);
++            }
++            for (int i = 0; i < 3; i++) {
++                glNamedBufferData(S.pbo[i], size, nullptr, GL_STREAM_READ);
++            }
++            S.host.resize(static_cast<size_t>(size));
++            S.w = res.x;
++            S.h = res.y;
++            GLint fmt = 0;
++            glGetTextureLevelParameteriv(tex, 0, GL_TEXTURE_INTERNAL_FORMAT, &fmt);
++            LINFOC("Readback", std::format(
++                "[readback] texture {} {}x{} internal format 0x{:x}", tex, res.x, res.y, fmt
++            ));
++            S.frame = 0;
++        }
++        if (S.mode == "sync") {
++            glGetTextureImage(tex, 0, GL_RGBA, GL_UNSIGNED_BYTE, size, S.host.data());
++        }
++        else if (S.mode == "pbo" || S.mode == "pbocopy") {
++            const int writeIndex = S.frame % 3;
++            const int readIndex = (S.frame + 2) % 3;
++            const int unmapIndex = (S.frame + 1) % 3;
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, S.pbo[writeIndex]);
++            glGetTextureImage(tex, 0, GL_RGBA, GL_UNSIGNED_BYTE, size, nullptr);
++            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++            if (S.frame >= 1) {
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, S.pbo[readIndex]);
++                void* src = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++                if (src && S.mode == "pbocopy") {
++                    std::memcpy(S.host.data(), src, static_cast<size_t>(size));
++                }
++            }
++            if (S.frame >= 2) {
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, S.pbo[unmapIndex]);
++                glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
++                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++            }
++            S.frame++;
++        }
++        int copied = 0;
++        int delivered = 0;
++        int superseded = 0;
++        int dropped = 0;
++        int64_t ageFrames = 0;
++        double ageMs = 0.0;
++        const bool fenced = S.mode == "fence4" || S.mode == "fence6";
++        if (fenced) {
++            ring(
++                tex, size, S.mode == "fence4" ? 4 : 6, delivered, superseded, dropped,
++                copied, ageFrames, ageMs
++            );
++        }
++        if (S.log) {
++            const double ms = std::chrono::duration<double, std::milli>(
++                std::chrono::steady_clock::now() - t0
++            ).count();
++            if (fenced) {
++                std::fprintf(
++                    S.log, "R,%.6f,%s,%.4f,%d,%d,%d,%d,%lld,%.3f\n", frametiming::unixNow(),
++                    S.mode.c_str(), ms, copied, delivered, superseded, dropped,
++                    static_cast<long long>(ageFrames), ageMs
++                );
++            }
++            else {
++                std::fprintf(
++                    S.log, "R,%.6f,%s,%.4f\n", frametiming::unixNow(), S.mode.c_str(), ms
++                );
++            }
++        }
++    }
++} // namespace osmacReadback
++
+ void mainPreSyncFunc() {
+     ZoneScoped;
+     LTRACE("main::mainPreSyncFunc(begin)");
+@@ -868,6 +1128,7 @@ void mainPostDrawFunc() {
+ #endif // OPENVR_SUPPORT
+ 
+     global::openSpaceEngine->postDraw();
++    osmacReadback::frame();
+     frametiming::frameEnd();
+ 
+     LTRACE("main::mainPostDrawFunc(end)");
+-- 
+2.54.0 (Apple Git-157)
+

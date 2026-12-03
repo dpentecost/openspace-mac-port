@@ -1,0 +1,76 @@
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index fb6ba7a..51ccd61 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -30,6 +30,44 @@
+ #include "vk_blend.h"
+ #include "vk_format.h"
+ #include "vk_graphics_state.h"
++
++#include "util/u_debug.h"
++#include <stdlib.h>
++#include <string.h>
++
++/* Spike patch: MESA_KK_SAFE_MATH=1 compiles application shaders with
++ * MTLMathModeSafe instead of fast math. Per-op `#pragma METAL fp math_mode(safe)`
++ * blocks were not enough to keep two-float (df64) arithmetic intact on macOS 27
++ * (OpenSpace Mac spike, T5). MESA_KK_SAFE_MATH=precise also switches Metal's
++ * math functions (exp, pow, sin...) to their precise versions; =1 keeps them fast. */
++static int
++kk_safe_math(void)
++{
++   static int v = -1;
++   if (v < 0) {
++      const char *s = getenv("MESA_KK_SAFE_MATH");
++      if (!s || !*s || !strcmp(s, "0") || !strcmp(s, "false"))
++         v = 0;
++      else if (!strcmp(s, "precise"))
++         v = 2;
++      else
++         v = 1;
++   }
++   return v;
++}
++
++static enum mtl_math_mode
++kk_app_math_mode(void)
++{
++   return kk_safe_math() ? MTL_MATH_MODE_SAFE : MTL_MATH_MODE_FAST;
++}
++
++static enum mtl_math_floating_point_functions
++kk_app_fp_functions(void)
++{
++   return kk_safe_math() == 2 ? MTL_MATH_FLOATING_POINT_FUNCTIONS_PRECISE
++                              : MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST;
++}
+ #include "vk_nir_convert_ycbcr.h"
+ #include "vk_pipeline.h"
+ 
+@@ -2007,7 +2045,7 @@ kk_compile_compute_pipeline(struct kk_device *device,
+ 
+    mtl_library *library = mtl_new_library(
+       device->mtl_compiler_handle, data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++      kk_app_math_mode(), kk_app_fp_functions());
+    if (library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+ 
+@@ -2266,7 +2304,7 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+    const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+    mtl_library *vertex_library = mtl_new_library(
+       device->mtl_compiler_handle, vs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++      kk_app_math_mode(), kk_app_fp_functions());
+    if (vertex_library == NULL)
+       return NULL;
+ 
+@@ -2276,7 +2314,7 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+ 
+    mtl_library *fragment_library = mtl_new_library(
+       device->mtl_compiler_handle, fs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++      kk_app_math_mode(), kk_app_fp_functions());
+    if (fragment_library == NULL)
+       goto destroy_vertex;
+    mtl_function_descriptor *fragment_function =

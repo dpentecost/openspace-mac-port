@@ -1,0 +1,105 @@
+From 9e8d219ae53ccbfcf9804063f98f2284ef8fcff6 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 13 Nov 2026 16:34:52 -0500
+Subject: [PATCH 20/21] File: move the change listener with the object
+
+The defaulted move constructor and move assignment copied _index, and std::function's
+move leaves the callable in the source in libc++ when it is small (it is cloned out of
+the small buffer). The moved-from File then removed, in its destructor, the listener the
+new File relied on. ShaderPreprocessor::process() moves every include File into a vector,
+so after the first shader rebuild no shader was watched any more, and every later
+reallocation logged 'Could not find callback identifier'. The copy assignment had the
+same shared-index problem. Moves now transfer the listener and empty the source; copy
+assignment installs a listener of its own.
+---
+ include/openspace/filesystem/file.h | 17 ++++++++++---
+ src/filesystem/file.cpp             | 38 +++++++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/include/openspace/filesystem/file.h b/include/openspace/filesystem/file.h
+index da60e2e..a62eba1 100644
+--- a/include/openspace/filesystem/file.h
++++ b/include/openspace/filesystem/file.h
+@@ -66,7 +66,10 @@ public:
+      */
+     File(const File& file);
+ 
+-    File(File&& file) = default;
++    /**
++     * Move constructor. The listener moves with the object; \p file no longer has one.
++     */
++    File(File&& file) noexcept;
+ 
+     /**
+      * The destructor will automatically stop the notification of future changes in the
+@@ -74,8 +77,16 @@ public:
+      */
+     ~File();
+ 
+-    File& operator=(const File& rhs) = default;
+-    File& operator=(File&& rhs) = default;
++    /**
++     * Copy assignment. Removes this object's listener and installs a listener of its
++     * own for the callback of \p rhs.
++     */
++    File& operator=(const File& rhs);
++
++    /**
++     * Move assignment. Removes this object's listener and takes over the one of \p rhs.
++     */
++    File& operator=(File&& rhs) noexcept;
+ 
+ 
+     /**
+diff --git a/src/filesystem/file.cpp b/src/filesystem/file.cpp
+index 1e0e670..0eadc25 100644
+--- a/src/filesystem/file.cpp
++++ b/src/filesystem/file.cpp
+@@ -44,6 +44,44 @@ File::File(const File& file)
+     }
+ }
+ 
++// The defaulted moves copied `_index` and left the callback in the source when the
++// standard library's std::function move does (libc++ does for small callables), so the
++// moved-from object removed the listener that the new object now relied on
++File::File(File&& file) noexcept
++    : _filename(std::move(file._filename))
++    , _fileChangedCallback(std::exchange(file._fileChangedCallback, nullptr))
++    , _index(std::exchange(file._index, -1))
++{}
++
++File& File::operator=(const File& rhs) {
++    if (this == &rhs) {
++        return *this;
++    }
++    if (_fileChangedCallback) {
++        removeFileChangeListener();
++    }
++    _filename = rhs._filename;
++    _fileChangedCallback = rhs._fileChangedCallback;
++    _index = -1;
++    if (_fileChangedCallback) {
++        installFileChangeListener();
++    }
++    return *this;
++}
++
++File& File::operator=(File&& rhs) noexcept {
++    if (this == &rhs) {
++        return *this;
++    }
++    if (_fileChangedCallback) {
++        removeFileChangeListener();
++    }
++    _filename = std::move(rhs._filename);
++    _fileChangedCallback = std::exchange(rhs._fileChangedCallback, nullptr);
++    _index = std::exchange(rhs._index, -1);
++    return *this;
++}
++
+ File::~File() {
+     if (_fileChangedCallback) {
+         removeFileChangeListener();
+-- 
+2.54.0 (Apple Git-157)
+

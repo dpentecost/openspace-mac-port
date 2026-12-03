@@ -1,0 +1,101 @@
+From f5d5d68a0208327a8420cdd4adf21521069fc64f Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Mon, 16 Nov 2026 19:57:56 -0500
+Subject: [PATCH 8/9] dev: OSMAC_WINDOW_CTL=<file> minimises and restores the
+ window (P3a step 5)
+
+---
+ apps/OpenSpace/main.cpp | 53 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 4bfe970..215c268 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -67,9 +67,11 @@
+ #include <climits>
+ #include <filesystem>
+ #endif // __APPLE__
++#include <dispatch/dispatch.h>
+ #include <chrono>
+ #include <cstdint>
+ #include <cstdio>
++#include <thread>
+ #include <cstdlib>
+ #include <cstring>
+ #include <format>
+@@ -749,6 +751,53 @@ namespace frametiming {
+ //            outputs), in the fence modes' format, with SGCT's CPU ms
+ // OSMAC_READBACK_LOG names a file for "R,<unix s>,<mode>,<CPU ms in the probe>" lines;
+ // fence modes add ",<copied>,<delivered>,<superseded>,<dropped>,<age frames>,<age ms>".
++// OpenSpace Mac port dev hook (P3a step 5, not for upstream): OSMAC_WINDOW_CTL names a
++// control file that a thread reads every 0.2 s; when its first word changes to "iconify" or
++// "restore", the first window is minimised or restored on the main thread (through the main
++// dispatch queue, which GLFW's event polling serves, so it works while nothing is drawn).
++// It does what the Dock's minimise does, without Accessibility permission for the driver.
++namespace osmacWindow {
++    void apply(void* iconify) {
++        GLFWwindow* w = sgct::Engine::instance().windows().front()->windowHandle();
++        if (iconify) {
++            glfwIconifyWindow(w);
++        }
++        else {
++            glfwRestoreWindow(w);
++        }
++        LINFOC("Window", std::format("[window] {}", iconify ? "iconify" : "restore"));
++    }
++
++    void start() {
++        const char* c = std::getenv("OSMAC_WINDOW_CTL");
++        if (!c || !*c) {
++            return;
++        }
++        std::thread([path = std::string(c)]() {
++            std::string last = "restore";
++            while (true) {
++                std::this_thread::sleep_for(std::chrono::milliseconds(200));
++                std::string m = "restore";
++                if (std::FILE* f = std::fopen(path.c_str(), "r")) {
++                    char buf[32] = {};
++                    if (std::fscanf(f, "%31s", buf) == 1) {
++                        m = buf;
++                    }
++                    std::fclose(f);
++                }
++                if (m != last && (m == "iconify" || m == "restore")) {
++                    last = m;
++                    dispatch_async_f(
++                        dispatch_get_main_queue(),
++                        m == "iconify" ? reinterpret_cast<void*>(1) : nullptr,
++                        apply
++                    );
++                }
++            }
++        }).detach();
++    }
++} // namespace osmacWindow
++
+ namespace osmacReadback {
+     struct Slot {
+         GLsync fence = nullptr;
+@@ -922,7 +971,7 @@ namespace osmacReadback {
+             if (S.log && st.frames != prev.frames) {
+                 const bool dl = st.delivered != prev.delivered;
+                 std::fprintf(
+-                    S.log, "R,%.6f,%s,%.4f,%d,%d,%d,%d,%lld,%.3f\n", spike::unixNow(),
++                    S.log, "R,%.6f,%s,%.4f,%d,%d,%d,%d,%lld,%.3f\n", frametiming::unixNow(),
+                     S.mode.c_str(), st.lastCpuMs, static_cast<int>(st.copied - prev.copied),
+                     dl ? 1 : 0, static_cast<int>(st.superseded - prev.superseded),
+                     static_cast<int>(st.dropped - prev.dropped),
+@@ -1150,6 +1199,8 @@ void mainPostDrawFunc() {
+ #endif // OPENVR_SUPPORT
+ 
+     global::openSpaceEngine->postDraw();
++    static const bool osmacWindowStarted = (osmacWindow::start(), true);
++    (void)osmacWindowStarted;
+     osmacReadback::frame();
+     frametiming::frameEnd();
+ 
+-- 
+2.54.0 (Apple Git-157)
+

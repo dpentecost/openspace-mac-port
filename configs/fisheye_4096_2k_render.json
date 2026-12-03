@@ -1,0 +1,80 @@
+{
+  "version": 2,
+  "masteraddress": "localhost",
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "windows": [
+        {
+          "name": "OpenSpace",
+          "fullscreen": false,
+          "stereo": "none",
+          "pos": {
+            "x": 50,
+            "y": 50
+          },
+          "size": {
+            "x": 512,
+            "y": 512
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "FisheyeProjection",
+                "fov": 180.0,
+                "quality": "2k",
+                "orientation": {
+                  "pitch": -20.0,
+                  "yaw": 0.0,
+                  "roll": 0.0
+                },
+                "background": {
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0,
+                  "a": 1.0
+                }
+              }
+            }
+          ],
+          "res": {
+            "x": 4096,
+            "y": 4096
+          },
+          "letterbox": true
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.06,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port, P4 offline render: 512x512-pt letterboxed window, offscreen master 4096x4096, cube faces 2k, fisheye 180, pitch -20 (as the dome configs), black background, no outputs (no Syphon, no NDI), swap interval 0",
+    "license": "MIT License",
+    "name": "Fisheye",
+    "version": "1.0"
+  },
+  "settings": {
+    "display": {
+      "swapinterval": 0
+    }
+  }
+}

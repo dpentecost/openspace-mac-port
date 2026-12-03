@@ -1,0 +1,25 @@
+From 156a095446d10ffa4ff09076b87fb44477cf7f75 Mon Sep 17 00:00:00 2001
+From: spike <spike@localhost>
+Date: Wed, 11 Nov 2026 13:53:05 -0500
+Subject: [PATCH 02/15] spike 0010: no X11 link on Apple
+
+---
+ apps/OpenSpace/CMakeLists.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/apps/OpenSpace/CMakeLists.txt b/apps/OpenSpace/CMakeLists.txt
+index 362f83228..a100f902c 100644
+--- a/apps/OpenSpace/CMakeLists.txt
++++ b/apps/OpenSpace/CMakeLists.txt
+@@ -71,7 +71,7 @@ begin_header("Dependency: SGCT")
+ find_package(sgct CONFIG REQUIRED)
+ target_link_libraries(OpenSpace PRIVATE sgct::sgct)
+ 
+-if (UNIX)
++if (UNIX AND NOT APPLE)
+   target_link_libraries(OpenSpace PRIVATE Xcursor Xinerama X11)
+ endif ()
+ 
+-- 
+2.54.0 (Apple Git-157)
+

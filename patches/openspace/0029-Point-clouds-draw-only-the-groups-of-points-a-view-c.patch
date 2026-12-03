@@ -1,0 +1,408 @@
+From 63f443117044c18540898a732d6ce6ddbac48079 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Sun, 15 Nov 2026 23:49:29 -0500
+Subject: [PATCH] Point clouds: draw only the groups of points a view can reach
+
+On macOS the geometry shader that expands each point into a quad is emulated
+with compute passes, and its cost is per point submitted, whatever the point's
+size and even when every quad is off screen. A 180-degree fisheye renders four
+cube faces, so every point paid that cost four times. Order the points of each
+draw range by a 64^3 grid cell (Morton order), keep a bounding sphere per cell,
+and per view draw only the runs of cells that reach inside the four side planes,
+grown by the largest angular size a point can have. Gaps shorter than 16384
+points are drawn rather than split (each extra draw costs about as much), at
+most 64 draws per range. Only with max size control on; not in subclasses with
+their own shaders. Additive clouds render identically.
+Switches: OSMAC_POINTS_CULL=0 (off), OSMAC_POINTS_GRID_BITS, OSMAC_POINTS_GAP,
+OSMAC_POINTS_MAX_RUNS, OSMAC_POINTS_CULL_LOG=1 (points drawn per second).
+---
+ .../pointcloud/renderablepointcloud.cpp       | 288 +++++++++++++++++-
+ .../pointcloud/renderablepointcloud.h         |  24 ++
+ 2 files changed, 308 insertions(+), 4 deletions(-)
+
+diff --git a/modules/base/rendering/pointcloud/renderablepointcloud.cpp b/modules/base/rendering/pointcloud/renderablepointcloud.cpp
+index 64fa447..044ff4e 100644
+--- a/modules/base/rendering/pointcloud/renderablepointcloud.cpp
++++ b/modules/base/rendering/pointcloud/renderablepointcloud.cpp
+@@ -40,10 +40,16 @@
+ #include <openspace/opengl/textureunit.h>
+ #include <openspace/rendering/renderengine.h>
+ #include <openspace/util/updatestructures.h>
++#include <glm/gtc/type_ptr.hpp>
++#include <glm/gtx/norm.hpp>
+ #include <glm/gtx/quaternion.hpp>
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
++#include <limits>
++#include <string_view>
+ #include <utility>
+ #include <variant>
+ 
+@@ -981,6 +987,10 @@ void RenderablePointCloud::deinitializeGL() {
+ }
+ 
+ void RenderablePointCloud::initializeShadersAndGlExtras() {
++    const char* cull = std::getenv("OSMAC_POINTS_CULL");
++    _cellCulling = !(cull && std::string_view(cull) == "0");
++    const char* cullLog = std::getenv("OSMAC_POINTS_CULL_LOG");
++    _cullLog = cullLog && std::string_view(cullLog) == "1";
+     const std::string name =
+         _gpuSupportsDouble ? "RenderablePointCloud" : "RenderablePointCloudFloat";
+     _program = BaseModule::ProgramObjectManager.request(
+@@ -1435,16 +1445,19 @@ void RenderablePointCloud::renderPoints(const RenderData& data,
+                 _uniformCache.aspectRatioScale,
+                 arrayInfo.aspectRatioScale
+             );
+-            glDrawArrays(
+-                GL_POINTS,
++            drawPointRange(
++                data,
++                modelMatrix,
++                static_cast<size_t>(&arrayInfo - _textureArrays.data()),
+                 arrayInfo.startOffset,
+-                static_cast<GLsizei>(arrayInfo.nPoints)
++                static_cast<GLsizei>(arrayInfo.nPoints),
++                std::max(arrayInfo.aspectRatioScale.x, arrayInfo.aspectRatioScale.y)
+             );
+         }
+     }
+     else {
+         _program->setUniform(_uniformCache.aspectRatioScale, glm::vec2(1.f));
+-        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(_nDataPoints));
++        drawPointRange(data, modelMatrix, 0, 0, static_cast<GLsizei>(_nDataPoints), 1.f);
+     }
+ 
+     glBindVertexArray(0);
+@@ -1455,6 +1468,21 @@ void RenderablePointCloud::renderPoints(const RenderData& data,
+ }
+ 
+ void RenderablePointCloud::render(const RenderData& data, RendererTasks&) {
++    if (_cullLog) {
++        // OSMAC_POINTS_CULL_LOG=1: points drawn of points submitted, and draw calls,
++        // summed over views, about once a second
++        const auto now = std::chrono::steady_clock::now();
++        if (now - _cullLogTime > std::chrono::seconds(1)) {
++            if (_cullStats.y > 0) {
++                LINFO(std::format(
++                    "[cull] {} drawn={} of={} draws={}",
++                    identifier(), _cullStats.x, _cullStats.y, _cullStats.z
++                ));
++            }
++            _cullStats = glm::i64vec3(0);
++            _cullLogTime = now;
++        }
++    }
+     float fadeInVar = computeDistanceFadeValue(data);
+ 
+     if (fadeInVar < 0.01f) {
+@@ -1841,10 +1869,262 @@ std::vector<float> RenderablePointCloud::createDataSlice() {
+     }
+     result.shrink_to_fit();
+ 
++    _pointCells.clear();
++    if (_cellCulling) {
++        buildPointCells(result);
++    }
++
+     setBoundingSphere(maxRadius);
+     return result;
+ }
+ 
++void RenderablePointCloud::buildPointCells(std::vector<float>& slice) {
++    // Cells per axis: 2^OSMAC_POINTS_GRID_BITS (default 6, 64^3)
++    const char* gb = std::getenv("OSMAC_POINTS_GRID_BITS");
++    const int bits = std::clamp(gb ? std::atoi(gb) : 6, 1, 8);
++    const int Grid = 1 << bits;
++    const int stride = nAttributesPerPoint();
++    const GLint total = static_cast<GLint>(slice.size() / stride);
++
++    std::vector<std::pair<GLint, GLsizei>> groups;
++    if (_textureArrays.empty()) {
++        groups.emplace_back(0, total);
++    }
++    else {
++        for (const TextureArrayInfo& t : _textureArrays) {
++            groups.emplace_back(t.startOffset, t.nPoints);
++        }
++    }
++
++    auto spread = [bits](uint32_t v) {
++        // bits -> every third bit
++        uint32_t r = 0;
++        for (int b = 0; b < bits; b++) {
++            r |= ((v >> b) & 1u) << (3 * b);
++        }
++        return r;
++    };
++
++    std::vector<float> sorted(slice.size());
++    for (const auto& [start, count] : groups) {
++        std::vector<PointCell> cells;
++        if (start < 0 || count <= 0) {
++            _pointCells.push_back(std::move(cells));
++            continue;
++        }
++        glm::vec3 lo = glm::vec3(std::numeric_limits<float>::max());
++        glm::vec3 hi = glm::vec3(std::numeric_limits<float>::lowest());
++        for (GLint i = start; i < start + count; i++) {
++            const glm::vec3 p = glm::make_vec3(&slice[static_cast<size_t>(i) * stride]);
++            lo = glm::min(lo, p);
++            hi = glm::max(hi, p);
++        }
++        const glm::vec3 extent = glm::max(hi - lo, glm::vec3(1e-30f));
++        std::vector<std::pair<uint32_t, GLint>> order;
++        order.reserve(count);
++        for (GLint i = start; i < start + count; i++) {
++            const glm::vec3 p = glm::make_vec3(&slice[static_cast<size_t>(i) * stride]);
++            const glm::ivec3 c = glm::clamp(
++                glm::ivec3((p - lo) / extent * static_cast<float>(Grid)),
++                glm::ivec3(0),
++                glm::ivec3(Grid - 1)
++            );
++            const uint32_t code = spread(c.x) | (spread(c.y) << 1) | (spread(c.z) << 2);
++            order.emplace_back(code, i);
++        }
++        std::stable_sort(
++            order.begin(), order.end(),
++            [](const auto& a, const auto& b) { return a.first < b.first; }
++        );
++        for (GLint k = 0; k < count; k++) {
++            std::copy_n(
++                slice.begin() + static_cast<size_t>(order[k].second) * stride,
++                stride,
++                sorted.begin() + static_cast<size_t>(start + k) * stride
++            );
++        }
++        // Cells: runs of the same code, with a bounding sphere of their points
++        GLint k = 0;
++        while (k < count) {
++            GLint e = k;
++            glm::dvec3 clo = glm::dvec3(std::numeric_limits<double>::max());
++            glm::dvec3 chi = glm::dvec3(std::numeric_limits<double>::lowest());
++            while (e < count && order[e].first == order[k].first) {
++                const glm::dvec3 p = glm::dvec3(glm::make_vec3(
++                    &sorted[static_cast<size_t>(start + e) * stride]
++                ));
++                clo = glm::min(clo, p);
++                chi = glm::max(chi, p);
++                e++;
++            }
++            PointCell cell;
++            cell.start = start + k;
++            cell.count = e - k;
++            cell.center = (clo + chi) * 0.5;
++            double r2 = 0.0;
++            for (GLint j = k; j < e; j++) {
++                const glm::dvec3 p = glm::dvec3(glm::make_vec3(
++                    &sorted[static_cast<size_t>(start + j) * stride]
++                ));
++                r2 = std::max(r2, glm::length2(p - cell.center));
++            }
++            cell.radius = std::sqrt(r2);
++            cells.push_back(cell);
++            k = e;
++        }
++        _pointCells.push_back(std::move(cells));
++    }
++    // Points outside every group (none expected) keep their place
++    for (const auto& [start, count] : groups) {
++        if (start >= 0 && count > 0) {
++            std::copy_n(
++                sorted.begin() + static_cast<size_t>(start) * stride,
++                static_cast<size_t>(count) * stride,
++                slice.begin() + static_cast<size_t>(start) * stride
++            );
++        }
++    }
++}
++
++void RenderablePointCloud::drawPointRange(const RenderData& data,
++                                          const glm::dmat4& modelMatrix, size_t group,
++                                          GLint start, GLsizei count, float aspect)
++{
++    const bool cull = _cellCulling && _sizeSettings.useMaxSizeControl.value() &&
++        group < _pointCells.size() && !_pointCells[group].empty();
++    if (!cull) {
++        glDrawArrays(GL_POINTS, start, count);
++        return;
++    }
++
++    // Side planes of this view in world space (near and far are left alone: depth is
++    // normalised in the shader). A point is drawn if its cell's sphere, grown by the
++    // largest angular size a point can have, reaches inside all four planes.
++    const glm::dmat4 vp =
++        glm::dmat4(data.camera.projectionMatrix()) * data.camera.combinedViewMatrix();
++    glm::dvec4 planes[4];
++    for (int i = 0; i < 4; i++) {
++        const int axis = i / 2;
++        const double sign = (i % 2 == 0) ? 1.0 : -1.0;
++        glm::dvec4 pl;
++        for (int c = 0; c < 4; c++) {
++            pl[c] = vp[c][3] + sign * vp[c][axis];
++        }
++        planes[i] = pl / glm::length(glm::dvec3(pl));
++    }
++    const glm::dvec3 eye = data.camera.position();
++    const double modelScale = std::max({
++        glm::length(glm::dvec3(modelMatrix[0])),
++        glm::length(glm::dvec3(modelMatrix[1])),
++        glm::length(glm::dvec3(modelMatrix[2]))
++    });
++    // Half the max size (a diameter), scaled as the shader scales the clip-space quad,
++    // to its corner, doubled for safety; at most a right angle
++    const double halfAngle = std::min(
++        glm::half_pi<double>(),
++        2.0 * std::sqrt(2.0) * std::atan(
++            std::tan(glm::radians(static_cast<double>(_sizeSettings.maxAngularSize.value())) /
++                2.0) * std::max(1.0, static_cast<double>(_sizeSettings.scaleFactor.value()) *
++                static_cast<double>(aspect))
++        )
++    );
++    const double sinMargin = std::sin(halfAngle);
++
++    std::vector<std::pair<GLint, GLint>> runs;  // [begin, end) in points
++    for (const PointCell& cell : _pointCells[group]) {
++        if (cell.start + cell.count <= start || cell.start >= start + count) {
++            continue;
++        }
++        const glm::dvec3 c = glm::dvec3(modelMatrix * glm::dvec4(cell.center, 1.0));
++        const double r = cell.radius * modelScale;
++        const double reach = r + (glm::length(c - eye) + r) * sinMargin;
++        bool visible = true;
++        for (const glm::dvec4& pl : planes) {
++            if (glm::dot(glm::dvec3(pl), c) + pl.w < -reach) {
++                visible = false;
++                break;
++            }
++        }
++        if (!visible) {
++            continue;
++        }
++        if (!runs.empty() && runs.back().second == cell.start) {
++            runs.back().second = cell.start + cell.count;
++        }
++        else {
++            runs.emplace_back(cell.start, cell.start + cell.count);
++        }
++    }
++    if (runs.empty()) {
++        return;
++    }
++    // Few draw calls: when the geometry shader is emulated, each draw is a set of compute
++    // passes between render passes, about as costly as some thousands of points. Close
++    // every gap shorter than OSMAC_POINTS_GAP points (default 16384), then the shortest
++    // ones left until at most OSMAC_POINTS_MAX_RUNS runs (default 64) remain
++    static const GLint MinGap = []() {
++        const char* g = std::getenv("OSMAC_POINTS_GAP");
++        return static_cast<GLint>(std::clamp(g ? std::atoi(g) : 16384, 0, 1 << 30));
++    }();
++    static const size_t MaxRuns = []() {
++        const char* m = std::getenv("OSMAC_POINTS_MAX_RUNS");
++        return static_cast<size_t>(std::clamp(m ? std::atoi(m) : 64, 1, 4096));
++    }();
++    {
++        std::vector<std::pair<GLint, GLint>> merged = { runs[0] };
++        for (size_t i = 1; i < runs.size(); i++) {
++            if (runs[i].first - merged.back().second <= MinGap) {
++                merged.back().second = runs[i].second;
++            }
++            else {
++                merged.push_back(runs[i]);
++            }
++        }
++        runs = std::move(merged);
++    }
++    if (runs.size() > MaxRuns) {
++        std::vector<GLint> gaps;
++        for (size_t i = 1; i < runs.size(); i++) {
++            gaps.push_back(runs[i].first - runs[i - 1].second);
++        }
++        std::vector<GLint> sortedGaps = gaps;
++        std::nth_element(
++            sortedGaps.begin(),
++            sortedGaps.begin() + (runs.size() - MaxRuns - 1),
++            sortedGaps.end()
++        );
++        const GLint limit = sortedGaps[runs.size() - MaxRuns - 1];
++        std::vector<std::pair<GLint, GLint>> merged = { runs[0] };
++        size_t closed = 0;
++        for (size_t i = 1; i < runs.size(); i++) {
++            if (gaps[i - 1] <= limit && closed < runs.size() - MaxRuns) {
++                merged.back().second = runs[i].second;
++                closed++;
++            }
++            else {
++                merged.push_back(runs[i]);
++            }
++        }
++        runs = std::move(merged);
++    }
++    if (_cullLog) {
++        int64_t drawn = 0;
++        for (const auto& [b, e] : runs) {
++            drawn += e - b;
++        }
++        _cullStats.x += drawn;
++        _cullStats.y += count;
++        _cullStats.z += static_cast<int64_t>(runs.size());
++    }
++    for (const auto& [b, e] : runs) {
++        const GLint b2 = std::max(b, start);
++        const GLint e2 = std::min(e, start + count);
++        if (e2 > b2) {
++            glDrawArrays(GL_POINTS, b2, e2 - b2);
++        }
++    }
++}
++
+ bool operator==(const TextureFormat& l, const TextureFormat& r) {
+     return (l.resolution == r.resolution) && (l.format == r.format) &&
+         (l.internalFormat == r.internalFormat);
+diff --git a/modules/base/rendering/pointcloud/renderablepointcloud.h b/modules/base/rendering/pointcloud/renderablepointcloud.h
+index dfddb3b..11e4982 100644
+--- a/modules/base/rendering/pointcloud/renderablepointcloud.h
++++ b/modules/base/rendering/pointcloud/renderablepointcloud.h
+@@ -45,6 +45,7 @@
+ #include <openspace/rendering/labelscomponent.h>
+ #include <openspace/util/distanceconversion.h>
+ #include <openspace/util/nogpudouble.h>
++#include <chrono>
+ #include <filesystem>
+ #include <memory>
+ #include <unordered_map>
+@@ -286,6 +287,29 @@ protected:
+     };
+     std::vector<TextureArrayInfo> _textureArrays;
+ 
++    // Per-view culling of groups of points (OpenSpace macOS port, P2b). Within each draw
++    // range (one per texture array, or one for all), points are ordered by a 64^3 grid
++    // cell in Morton order; each cell keeps its range and a bounding sphere in model
++    // space. A view draws only the runs of cells that can reach it. In a fisheye every
++    // point goes through the (on macOS, emulated) geometry shader once per cube face, and
++    // that is where the cost is, so this cuts the cost to the faces each point is in.
++    // Only with max size control on (it bounds a point's angular size); off in
++    // subclasses with their own shaders; OSMAC_POINTS_CULL=0 turns it off
++    struct PointCell {
++        GLint start = 0;
++        GLsizei count = 0;
++        glm::dvec3 center = glm::dvec3(0.0);
++        double radius = 0.0;
++    };
++    void buildPointCells(std::vector<float>& slice);
++    void drawPointRange(const RenderData& data, const glm::dmat4& modelMatrix,
++        size_t group, GLint start, GLsizei count, float aspect);
++    bool _cellCulling = false;
++    bool _cullLog = false;
++    glm::i64vec3 _cullStats = glm::i64vec3(0);
++    std::chrono::steady_clock::time_point _cullLogTime;
++    std::vector<std::vector<PointCell>> _pointCells;
++
+     struct TextureId {
+         unsigned int arrayId;
+         unsigned int layer;
+-- 
+2.54.0 (Apple Git-157)
+

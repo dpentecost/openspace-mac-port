@@ -1,0 +1,161 @@
+From a144bbd459406721be30fa3ebcf5c3b068d16dbd Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 18:47:39 -0500
+Subject: [PATCH] macOS: the launcher starts the show in a fresh process
+ (option S)
+
+Qt makes the process's NSApplication a QNSApplication and keeps its application menu
+for the life of the process. In a show started from the launcher in the same process,
+Cmd-Q went through Qt's menu to exit(), skipping OpenSpace's shutdown (the tile indexes
+were not written), and exit() then crashed in a static texture's destructor.
+
+When the user presses Start and the show binary "OpenSpace" sits beside the launcher's
+executable (the app bundle: Contents/MacOS/OpenSpaceLauncher and Contents/MacOS/OpenSpace),
+the launcher starts it as a new process (posix_spawn, a session of its own) and ends:
+  OpenSpace --bypassLauncher --profile <p> --config <c> [--addons <a>] [--file <f>]
+The settings it saved are on disk, so the show reads them. (Not execv into the same
+process: on macOS 26.6 (M2) a show that replaced a launcher already registered as an app had
+no working Cmd-Q and crashed in CEF's shutdown; macOS 27 did not mind.) Before that it starts
+Contents/Resources/open-ui.sh in a session of its own, which waits for the web UI's port
+and opens it in Safari, as the start apps do. Without a separate show binary the launcher
+goes on in its own process, as upstream. The show binary itself never links Qt.
+
+Only compiled with the launcher (OPENSPACE_HAS_LAUNCHER) on macOS.
+
+Upstream would:
+- split the launcher into its own executable that links only what it needs, instead of
+  a second build of OpenSpace with the launcher in it.
+---
+ apps/OpenSpace/main.cpp | 102 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 102 insertions(+)
+
+diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
+index 72f6aa9..1c581cc 100644
+--- a/apps/OpenSpace/main.cpp
++++ b/apps/OpenSpace/main.cpp
+@@ -93,6 +93,14 @@
+ #endif // OPENSPACE_BREAK_ON_FLOATING_POINT_EXCEPTION
+ 
+ #ifdef OPENSPACE_HAS_LAUNCHER
++#ifdef __APPLE__
++#include <spawn.h>
++#include <unistd.h>
++#include <cerrno>
++#include <cstring>
++#include <optional>
++extern char** environ;
++#endif // __APPLE__
+ #include <launcherwindow.h>
+ #include <QApplication>
+ #include <QMessageBox>
+@@ -517,6 +525,84 @@ void mainInitFunc(GLFWwindow*) {
+ 
+ 
+ 
++#if defined(OPENSPACE_HAS_LAUNCHER) && defined(__APPLE__)
++// macOS port, option S: start the show binary as a new process and end the launcher (see main()).
++// Before that, a small script in the bundle (Contents/Resources/open-ui.sh) is started in
++// a session of its own: it waits for the web UI's port and opens the UI in Safari, as the
++// start apps do, then exits. It is not part of the show's process group.
++void osmacExecShow(const std::pair<std::string, std::vector<std::string>>& profile,
++                   const std::string& windowConfig,
++                   const std::optional<std::string>& configurationFile)
++{
++    char exe[PATH_MAX] = {};
++    uint32_t exeSize = sizeof(exe);
++    char real[PATH_MAX] = {};
++    if (_NSGetExecutablePath(exe, &exeSize) != 0 || !realpath(exe, real)) {
++        return;
++    }
++    const std::filesystem::path self = real;
++    const std::filesystem::path show = self.parent_path() / "OpenSpace";
++    if (show == self || !std::filesystem::is_regular_file(show)) {
++        return;
++    }
++    std::vector<std::string> args = {
++        show.string(), "--bypassLauncher", "--profile", profile.first, "--config",
++        windowConfig
++    };
++    if (!profile.second.empty()) {
++        std::string addons;
++        for (const std::string& a : profile.second) {
++            addons += (addons.empty() ? "" : ";") + a;
++        }
++        args.push_back("--addons");
++        args.push_back(addons);
++    }
++    if (configurationFile.has_value()) {
++        args.push_back("--file");
++        args.push_back(*configurationFile);
++    }
++
++    const std::filesystem::path openUi =
++        self.parent_path().parent_path() / "Resources" / "open-ui.sh";
++    if (std::filesystem::is_regular_file(openUi)) {
++        posix_spawnattr_t attr;
++        posix_spawnattr_init(&attr);
++        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
++        const std::string script = openUi.string();
++        char* const spawnArgs[] = {
++            const_cast<char*>("/bin/bash"), const_cast<char*>(script.c_str()), nullptr
++        };
++        pid_t pid = 0;
++        posix_spawn(&pid, "/bin/bash", nullptr, &attr, spawnArgs, environ);
++        posix_spawnattr_destroy(&attr);
++    }
++
++    LINFO(std::format("Starting the show process '{}'", show));
++    std::vector<char*> argv;
++    for (std::string& a : args) {
++        argv.push_back(a.data());
++    }
++    argv.push_back(nullptr);
++    // A new process, not execv into this one: macOS 26.6 (M2) left the show without a
++    // working Cmd-Q and crashed CEF's shutdown when the show replaced, in the same process,
++    // a launcher that had already registered as an app (Qt); macOS 27 did not mind. The
++    // show starts in a session of its own, as a start app's or a Terminal start, and this
++    // process ends
++    posix_spawnattr_t showAttr;
++    posix_spawnattr_init(&showAttr);
++    posix_spawnattr_setflags(&showAttr, POSIX_SPAWN_SETSID);
++    pid_t showPid = 0;
++    const int r = posix_spawn(&showPid, show.c_str(), nullptr, &showAttr, argv.data(), environ);
++    posix_spawnattr_destroy(&showAttr);
++    if (r == 0) {
++        LogMgr.flushLogs();
++        _exit(EXIT_SUCCESS);
++    }
++    LERROR(std::format("Could not start '{}' ({}); continuing in this process", show,
++        std::strerror(r)));
++}
++#endif // OPENSPACE_HAS_LAUNCHER && __APPLE__
++
+ // osmac: frame timing for measured runs, off unless OSMAC_FRAME_LOG names a file. Then,
+ // per frame, "F,<unix s>,<frame interval ms>" (taken at the start of each frame, swap to
+ // swap) and "G,<unix s>,<GPU ms>" lines go to that file; the GPU time comes from a pair of
+@@ -1657,6 +1743,22 @@ int main(int argc, char* argv[]) {
+         if (!launcher.wasLaunchSelected()) {
+             exit(EXIT_SUCCESS);
+         }
++#ifdef __APPLE__
++        // macOS port (option S): the show runs in a fresh process. Qt keeps its
++        // application menu for the life of a process, so Cmd-Q in a show that shared the
++        // process with the launcher called exit() and skipped OpenSpace's shutdown. If the
++        // show binary "OpenSpace" sits beside this executable (the app bundle), start it as
++        // a new process, as the start apps start it, and end this one. The settings the
++        // launcher saved are on disk, so the show reads them.
++        osmacExecShow(
++            launcher.selectedProfile(),
++            commandlineArguments.windowConfig.has_value() ?
++                *commandlineArguments.windowConfig :
++                launcher.selectedWindowConfig(),
++            commandlineArguments.configuration
++        );
++        // Only reached when there is no separate show binary: go on in this process
++#endif // __APPLE__
+         glfwInit();
+ 
+         // We are just reloading the configuration file here in case the user has changed
+-- 
+2.54.0 (Apple Git-157)
+

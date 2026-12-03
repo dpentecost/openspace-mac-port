@@ -1,0 +1,167 @@
+From 97a1c4f6c7a20a8e56fcc89b9a3a1258b3c42e85 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 1 Dec 2026 18:28:13 -0500
+Subject: [PATCH 34/36] macOS: run from a read-only app bundle; settings and
+ CEF's cache in the user's folder
+
+In an app bundle the executable is in Contents/MacOS and OpenSpace's read-only base
+(openspace.cfg, data, shaders, modules, scripts) in Contents/Resources/OpenSpace. A
+signed bundle must not be written into, and /Applications and a mounted disk image are
+not writable anyway.
+
+- findConfiguration() looks in ../Resources/OpenSpace first (macOS only), then walks up
+  the folders as before.
+- findSettings(): when the configuration is inside an app bundle, settings.json lives in
+  ~/Library/Application Support/OpenSpace/, which is created on first use with a
+  README.txt saying what each folder is. The bundle's openspace.cfg.override points USER,
+  SYNC, CACHE, LOGS, TEMPORARY and the tile caches there too.
+- CEF's cache goes beside ${CACHE}, in <its parent>/cef, instead of the bundle's Contents
+  folder (not inside ${CACHE}: the cache manager rejects files it did not write there).
+
+Outside an app bundle nothing changes but the CEF cache's folder (<base>/cef/cefcache).
+
+Upstream would:
+- make the user folder a configuration path (a USER_DATA token) on every platform, as an
+  installed Windows OpenSpace also cannot write beside its executable.
+---
+ modules/webbrowser/src/cefhost.cpp      |  8 +++--
+ modules/webbrowser/webbrowsermodule.cpp | 11 ++++--
+ src/engine/configuration.cpp            | 12 +++++++
+ src/engine/settings.cpp                 | 46 +++++++++++++++++++++++++
+ 4 files changed, 72 insertions(+), 5 deletions(-)
+
+diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
+index 92ee3b1..4326158 100644
+--- a/modules/webbrowser/src/cefhost.cpp
++++ b/modules/webbrowser/src/cefhost.cpp
+@@ -82,9 +82,11 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+ #endif
+ 
+ #ifdef __APPLE__
+-    // macOS: the helper is inside an app bundle; keep the cache out of it (writing into
+-    // a signed bundle breaks its signature), beside the Frameworks folder instead
+-    const std::filesystem::path root = frameworks.parent_path();
++    // macOS: never write into the app bundle (it is signed and read-only): the cache goes
++    // beside ${CACHE}, in <its parent>/cef (the user's folder when OpenSpace runs from the
++    // bundle). Not inside ${CACHE}: OpenSpace's cache manager rejects files it did not
++    // write there, and Chromium writes a file beside its cache folder
++    const std::filesystem::path root = absPath("${CACHE}").parent_path() / "cef";
+ #else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     const std::filesystem::path root =
+         std::filesystem::path(helperLocation).parent_path();
+diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
+index e73d9d5..966bdfa 100644
+--- a/modules/webbrowser/webbrowsermodule.cpp
++++ b/modules/webbrowser/webbrowsermodule.cpp
+@@ -175,8 +175,15 @@ void WebBrowserModule::internalInitialize(const Dictionary& dictionary) {
+     ZoneScoped;
+ 
+     // Remove any previously existing cache folder
+-    if (std::filesystem::exists(absPath("${BIN}/cefcache"))) {
+-        std::filesystem::remove_all(absPath("${BIN}/cefcache"));
++#ifdef __APPLE__
++    // macOS port: the cache is beside ${CACHE} (cefhost.cpp), never inside the app bundle
++    const std::filesystem::path cefcache =
++        absPath("${CACHE}").parent_path() / "cef" / "cefcache";
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
++    const std::filesystem::path cefcache = absPath("${BIN}/cefcache");
++#endif // __APPLE__
++    if (std::filesystem::exists(cefcache)) {
++        std::filesystem::remove_all(cefcache);
+     }
+ 
+     const Parameters p = codegen::bake<Parameters>(dictionary);
+diff --git a/src/engine/configuration.cpp b/src/engine/configuration.cpp
+index 00d514d..a448fbd 100644
+--- a/src/engine/configuration.cpp
++++ b/src/engine/configuration.cpp
+@@ -754,6 +754,18 @@ Documentation Configuration::Documentation() {
+ std::filesystem::path findConfiguration(const std::string& filename) {
+     std::filesystem::path directory = absPath("${BIN}");
+ 
++#ifdef __APPLE__
++    // macOS port: in an app bundle the executable is in Contents/MacOS and the read-only
++    // base (openspace.cfg, data, shaders, ...) in Contents/Resources/OpenSpace
++    {
++        const std::filesystem::path bundled =
++            directory.parent_path() / "Resources" / "OpenSpace" / filename;
++        if (std::filesystem::is_regular_file(bundled)) {
++            return bundled;
++        }
++    }
++#endif // __APPLE__
++
+     while (true) {
+         std::filesystem::path p = directory / filename;
+         if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p)) {
+diff --git a/src/engine/settings.cpp b/src/engine/settings.cpp
+index c64ee37..78471f9 100644
+--- a/src/engine/settings.cpp
++++ b/src/engine/settings.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <openspace/json.h>
+ #include <openspace/misc/stringhelper.h>
++#include <cstdlib>
+ #include <fstream>
+ #include <sstream>
+ 
+@@ -112,10 +113,55 @@ namespace version1 {
+     }
+ } // namespace version1
+ 
++#ifdef __APPLE__
++namespace {
++    // macOS port: the user's folder for everything OpenSpace writes when it runs from an
++    // app bundle (the bundle itself is signed and read-only). The bundle's
++    // openspace.cfg.override points USER, SYNC, CACHE, LOGS, TEMPORARY and the tile caches
++    // here too.
++    std::filesystem::path macUserFolder() {
++        const char* home = std::getenv("HOME");
++        const std::filesystem::path folder =
++            std::filesystem::path(home ? home : "/tmp") / "Library" /
++            "Application Support" / "OpenSpace";
++        std::error_code ec;
++        std::filesystem::create_directories(folder, ec);
++        const std::filesystem::path readme = folder / "README.txt";
++        if (!ec && !std::filesystem::exists(readme)) {
++            std::ofstream f(readme);
++            f << "OpenSpace (unofficial macOS port): your data\n\n"
++                 "The app keeps everything it writes in this folder, never inside the app.\n\n"
++                 "  settings.json  the launcher's and OpenSpace's saved settings\n"
++                 "  user/          your profiles, assets, window configurations, scripts,\n"
++                 "                 recordings, screenshots, web panels and show composer\n"
++                 "  sync/          data OpenSpace downloads when a scene needs it (can be large)\n"
++                 "  mrf-cache/     the map tile cache\n"
++                 "  globebrowsing/ map layer files\n"
++                 "  cache/         caches OpenSpace rebuilds when needed (safe to delete)\n"
++                 "  logs/          the logs of the last runs\n"
++                 "  temp/          temporary files\n\n"
++                 "To start afresh, quit OpenSpace and move this folder to the Trash.\n";
++        }
++        return folder;
++    }
++
++    bool isInAppBundle(const std::filesystem::path& configuration) {
++        const std::string p = configuration.generic_string();
++        return p.find(".app/Contents/Resources/OpenSpace/") != std::string::npos;
++    }
++} // namespace
++#endif // __APPLE__
++
+ std::filesystem::path findSettings(const std::string& filename) {
+     // Right now the settings file lives next to the openspace.cfg file
+ 
+     const std::filesystem::path path = findConfiguration();
++#ifdef __APPLE__
++    // ... except in a macOS app bundle, which is read-only
++    if (isInAppBundle(path)) {
++        return macUserFolder() / filename;
++    }
++#endif // __APPLE__
+     const std::filesystem::path result = path.parent_path() / filename;
+     return result;
+ }
+-- 
+2.54.0 (Apple Git-157)
+

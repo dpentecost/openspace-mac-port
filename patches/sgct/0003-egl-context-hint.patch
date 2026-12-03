@@ -1,0 +1,16 @@
+diff --git a/src/engine.cpp b/src/engine.cpp
+index 600da7a6..ed7797e8 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -375,6 +375,11 @@ void Engine::initialize() {
+ 
+     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
++#ifdef __APPLE__
++    // OpenSpace Mac spike P3: OpenGL 4.6 on macOS comes from Mesa (Zink on
++    // KosmicKrisp) through EGL, not from NSOpenGL.
++    glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
++#endif // __APPLE__
+ 
+     const Node& thisNode = ClusterManager::instance().thisNode();
+     const std::vector<std::unique_ptr<Window>>& windows = thisNode.windows();

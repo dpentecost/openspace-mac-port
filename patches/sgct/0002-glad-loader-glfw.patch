@@ -1,0 +1,18 @@
+diff --git a/src/engine.cpp b/src/engine.cpp
+index 36df68e1..600da7a6 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -405,7 +405,13 @@ void Engine::initialize() {
+         GLFWwindow* s = (i == 0) ? nullptr : windows[0]->windowHandle();
+         const bool isLastWindow = i == windows.size() - 1;
+         windows[i]->openWindow(s, isLastWindow);
++#ifdef __APPLE__
++        // OpenSpace Mac spike P2: glad's own loader opens Apple's OpenGL.framework.
++        // Load through GLFW so the pointers come from Mesa's EGL (Zink).
++        gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress));
++#else
+         gladLoadGL();
++#endif // __APPLE__
+ #ifdef WIN32
+         gladLoadWGL(wglGetCurrentDC());
+ #endif // WIN32
