@@ -1,8 +1,8 @@
 diff --git a/src/engine.cpp b/src/engine.cpp
-index 36df68e1..600da7a6 100644
+index e6dfad15..673381a5 100644
 --- a/src/engine.cpp
 +++ b/src/engine.cpp
-@@ -405,7 +405,13 @@ void Engine::initialize() {
+@@ -395,7 +395,13 @@ void Engine::initialize() {
          GLFWwindow* s = (i == 0) ? nullptr : windows[0]->windowHandle();
          const bool isLastWindow = i == windows.size() - 1;
          windows[i]->openWindow(s, isLastWindow);

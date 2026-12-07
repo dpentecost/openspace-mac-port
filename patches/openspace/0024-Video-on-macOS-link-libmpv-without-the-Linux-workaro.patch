@@ -1,7 +1,7 @@
-From 7ac43f4a608e3e4da880a3fcd9e4eb3e2661d3d7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 16:48:22 -0500
-Subject: [PATCH 24/24] Video on macOS: link libmpv without the Linux
+Subject: [PATCH 22/35] Video on macOS: link libmpv without the Linux
  workarounds
 
 The macOS libmpv (built by the port without Lua and Vulkan) needs neither Vulkan::Vulkan
@@ -11,7 +11,7 @@ nor --exclude-libs, which Apple's linker does not have.
  1 file changed, 13 insertions(+), 8 deletions(-)
 
 diff --git a/modules/video/CMakeLists.txt b/modules/video/CMakeLists.txt
-index 3bfe578..e0ad2f2 100644
+index 3bfe578530..e0ad2f26c8 100644
 --- a/modules/video/CMakeLists.txt
 +++ b/modules/video/CMakeLists.txt
 @@ -99,14 +99,19 @@ if (WIN32)
@@ -42,6 +42,3 @@ index 3bfe578..e0ad2f2 100644
 +  endif ()
    mark_as_advanced(LIBMPV_CONFIG Libmpv_INCLUDE_DIRS Libmpv_LIBRARIES)
  endif () # WIN32
--- 
-2.54.0 (Apple Git-157)
-

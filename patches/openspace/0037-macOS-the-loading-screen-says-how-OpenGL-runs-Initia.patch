@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 4 Dec 2026 16:19:58 -0500
+Subject: [PATCH 34/35] macOS: the loading screen says how OpenGL runs:
+ "Initializing OpenGL (Zink on Metal)"
+
+On this port OpenGL is Mesa's Zink over KosmicKrisp (Vulkan on Metal). When the renderer
+string starts with "zink", the loading screen's last message names it; otherwise it is
+upstream's "Initializing OpenGL".
+
+Upstream would not take this as it is: it names the port's driver stack.
+---
+ src/rendering/loadingscreen.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/rendering/loadingscreen.cpp b/src/rendering/loadingscreen.cpp
+index d3821f54bc..acf895fc29 100644
+--- a/src/rendering/loadingscreen.cpp
++++ b/src/rendering/loadingscreen.cpp
+@@ -46,6 +46,7 @@
+ #include <cmath>
+ #include <map>
+ #include <sstream>
++#include <string_view>
+ #include <thread>
+ #include <unordered_set>
+ #include <utility>
+@@ -273,7 +274,21 @@ void LoadingScreen::exec(AssetManager& manager, Scene& scene) {
+         render();
+     }
+ 
++#ifdef __APPLE__
++    // osmac: say how OpenGL runs. On this port it is Mesa's Zink (OpenGL on Vulkan) over
++    // KosmicKrisp (Vulkan on Metal); the renderer string starts "zink"
++    {
++        const GLubyte* r = glGetString(GL_RENDERER);
++        const std::string_view renderer =
++            r ? reinterpret_cast<const char*>(r) : std::string_view();
++        postMessage(renderer.starts_with("zink") ?
++            "Initializing OpenGL (Zink on Metal)" :
++            "Initializing OpenGL"
++        );
++    }
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     postMessage("Initializing OpenGL");
++#endif // __APPLE__
+     finalize();
+ }
+ 

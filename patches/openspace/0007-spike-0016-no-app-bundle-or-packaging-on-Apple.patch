@@ -1,7 +1,7 @@
-From 957f48c14a7488676df29a73cc65059efdb1d926 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 14:10:53 -0500
-Subject: [PATCH 07/15] spike 0016: no app bundle or packaging on Apple
+Subject: [PATCH 06/35] spike 0016: no app bundle or packaging on Apple
 
 ---
  CMakeLists.txt                             | 4 +++-
@@ -9,10 +9,10 @@ Subject: [PATCH 07/15] spike 0016: no app bundle or packaging on Apple
  2 files changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 57b4a6280..01f903461 100644
+index 7863e934ea..71b80205d8 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -246,6 +246,8 @@ endif ()
+@@ -271,6 +271,8 @@ endif ()
  ##########################################################################################
  
  # Manage the CPack packaging
@@ -23,7 +23,7 @@ index 57b4a6280..01f903461 100644
  
  end_header("End: Configuring OpenSpace project")
 diff --git a/support/cmake/application_definition.cmake b/support/cmake/application_definition.cmake
-index a770d0d62..fd4bbd792 100644
+index a770d0d62a..fd4bbd7920 100644
 --- a/support/cmake/application_definition.cmake
 +++ b/support/cmake/application_definition.cmake
 @@ -25,7 +25,12 @@
@@ -40,6 +40,3 @@ index a770d0d62..fd4bbd792 100644
    set_openspace_compile_settings(${application_name})
    get_external_library_dependencies(ext_lib)
    # Register one global copy target so copy commands are defined exactly once
--- 
-2.54.0 (Apple Git-157)
-

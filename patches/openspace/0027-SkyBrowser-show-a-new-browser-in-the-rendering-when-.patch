@@ -1,8 +1,8 @@
-From 050f69322f8ea04ac216bc3097477741d53108a1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Sat, 14 Nov 2026 13:27:53 -0500
-Subject: [PATCH] SkyBrowser: show a new browser in the rendering when there is
- no embedded UI
+Subject: [PATCH 25/35] SkyBrowser: show a new browser in the rendering when
+ there is no embedded UI
 
 The sky browser is created hidden because the embedded user interface (CefWebGui) draws
 it under its WorldWide Telescope window. With the web GUI in a separate browser, no
@@ -16,7 +16,7 @@ CartesianPosition keys are left as they are. Chosen by Dave, 14 Nov.
  1 file changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/modules/skybrowser/skybrowsermodule_lua.inl b/modules/skybrowser/skybrowsermodule_lua.inl
-index 4dc4ac2..9404b44 100644
+index 4dc4ac2219..9404b44c02 100644
 --- a/modules/skybrowser/skybrowsermodule_lua.inl
 +++ b/modules/skybrowser/skybrowsermodule_lua.inl
 @@ -499,11 +499,26 @@ std::string prunedIdentifier(std::string identifier) {
@@ -47,6 +47,3 @@ index 4dc4ac2..9404b44 100644
          "FaceCamera = false,"
          "CartesianPosition = " + to_string(positionBrowser) +
       "}";
--- 
-2.54.0 (Apple Git-157)
-

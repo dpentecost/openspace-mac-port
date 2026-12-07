@@ -1,7 +1,7 @@
-From 18b084806ec65c1e8b1e6b94f35b76ac221f6ff6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 13:54:46 -0500
-Subject: [PATCH 04/15] spike 0012: no inotify on Apple
+Subject: [PATCH 04/35] spike 0012: no inotify on Apple
 
 ---
  src/filesystem/filesystem.cpp       |  8 +++++
@@ -9,7 +9,7 @@ Subject: [PATCH 04/15] spike 0012: no inotify on Apple
  2 files changed, 63 insertions(+)
 
 diff --git a/src/filesystem/filesystem.cpp b/src/filesystem/filesystem.cpp
-index 68904ba79..130ec4c93 100644
+index 68904ba794..130ec4c93b 100644
 --- a/src/filesystem/filesystem.cpp
 +++ b/src/filesystem/filesystem.cpp
 @@ -44,7 +44,9 @@
@@ -39,7 +39,7 @@ index 68904ba79..130ec4c93 100644
  }
  
 diff --git a/src/filesystem/filesystem.linux.cpp b/src/filesystem/filesystem.linux.cpp
-index 7a0d5303a..ddd3c3a13 100644
+index 7a0d5303a2..ddd3c3a13b 100644
 --- a/src/filesystem/filesystem.linux.cpp
 +++ b/src/filesystem/filesystem.linux.cpp
 @@ -38,11 +38,65 @@
@@ -115,6 +115,3 @@ index 7a0d5303a..ddd3c3a13 100644
 +#endif // __APPLE__
  
  #endif // WIN32
--- 
-2.54.0 (Apple Git-157)
-

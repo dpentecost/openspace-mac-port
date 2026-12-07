@@ -1,14 +1,14 @@
-From 1b12b4636e0d3a2ad5c4d71ae5d53466693a5317 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 14:14:29 -0500
-Subject: [PATCH 13/15] spike 0022: no window icon on Apple
+Subject: [PATCH 12/35] spike 0022: no window icon on Apple
 
 ---
  apps/OpenSpace/main.cpp | 3 +++
  1 file changed, 3 insertions(+)
 
 diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
-index a07ee609b..efa19b4c9 100644
+index f6f8eeac74..3eb0c31d49 100644
 --- a/apps/OpenSpace/main.cpp
 +++ b/apps/OpenSpace/main.cpp
 @@ -374,9 +374,12 @@ void mainInitFunc(GLFWwindow*) {
@@ -24,6 +24,3 @@ index a07ee609b..efa19b4c9 100644
  
          stbi_image_free(icon.pixels);
      }
--- 
-2.54.0 (Apple Git-157)
-

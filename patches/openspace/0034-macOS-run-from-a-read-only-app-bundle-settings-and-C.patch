@@ -1,7 +1,7 @@
-From 97a1c4f6c7a20a8e56fcc89b9a3a1258b3c42e85 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 18:28:13 -0500
-Subject: [PATCH 34/36] macOS: run from a read-only app bundle; settings and
+Subject: [PATCH 31/35] macOS: run from a read-only app bundle; settings and
  CEF's cache in the user's folder
 
 In an app bundle the executable is in Contents/MacOS and OpenSpace's read-only base
@@ -31,7 +31,7 @@ Upstream would:
  4 files changed, 72 insertions(+), 5 deletions(-)
 
 diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
-index 92ee3b1..4326158 100644
+index 92ee3b1532..4326158b59 100644
 --- a/modules/webbrowser/src/cefhost.cpp
 +++ b/modules/webbrowser/src/cefhost.cpp
 @@ -82,9 +82,11 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
@@ -50,7 +50,7 @@ index 92ee3b1..4326158 100644
      const std::filesystem::path root =
          std::filesystem::path(helperLocation).parent_path();
 diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
-index e73d9d5..966bdfa 100644
+index 5f037bc28d..641e039424 100644
 --- a/modules/webbrowser/webbrowsermodule.cpp
 +++ b/modules/webbrowser/webbrowsermodule.cpp
 @@ -175,8 +175,15 @@ void WebBrowserModule::internalInitialize(const Dictionary& dictionary) {
@@ -72,7 +72,7 @@ index e73d9d5..966bdfa 100644
  
      const Parameters p = codegen::bake<Parameters>(dictionary);
 diff --git a/src/engine/configuration.cpp b/src/engine/configuration.cpp
-index 00d514d..a448fbd 100644
+index 00d514d12f..a448fbdcbf 100644
 --- a/src/engine/configuration.cpp
 +++ b/src/engine/configuration.cpp
 @@ -754,6 +754,18 @@ Documentation Configuration::Documentation() {
@@ -95,7 +95,7 @@ index 00d514d..a448fbd 100644
          std::filesystem::path p = directory / filename;
          if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p)) {
 diff --git a/src/engine/settings.cpp b/src/engine/settings.cpp
-index c64ee37..78471f9 100644
+index c64ee37b4d..78471f93f1 100644
 --- a/src/engine/settings.cpp
 +++ b/src/engine/settings.cpp
 @@ -26,6 +26,7 @@
@@ -162,6 +162,3 @@ index c64ee37..78471f9 100644
      const std::filesystem::path result = path.parent_path() / filename;
      return result;
  }
--- 
-2.54.0 (Apple Git-157)
-

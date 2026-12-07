@@ -1,0 +1,15 @@
+# P7 step 10: as map.txt, without disable-library-validation (the *-no-dlv.plist files are
+# their originals minus that key). For the Developer ID test on the Air: with one Team ID
+# across the bundle, library validation may no longer refuse the bundle's own libraries.
+# The Mini's ad hoc signing keeps map.txt (ad hoc code has no Team ID). sign.sh: ENT_MAP=map-no-dlv.txt
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper.app	cef-helper-no-dlv.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Alerts).app	cef-helper-no-dlv.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (GPU).app	cef-gpu-no-dlv.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Renderer).app	cef-renderer-no-dlv.plist
+OpenSpace.app/Contents/Frameworks/OpenSpace Helper (Plugin).app	cef-plugin-no-dlv.plist
+OpenSpace.app/Contents/MacOS/node	node.plist
+OpenSpace.app/Contents/MacOS/OpenSpace	show-no-dlv.plist
+OpenSpace.app/Contents/MacOS/OpenSpaceLauncher	show-no-dlv.plist
+OpenSpace.app	show-no-dlv.plist
+OpenSpace Desktop.app	start-app.plist
+OpenSpace Dome.app	start-app.plist

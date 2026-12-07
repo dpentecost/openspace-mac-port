@@ -92,11 +92,13 @@ rm -rf "$WK/apps"; mkdir -p "$WK/apps"
 ditto -x -k "$IN/OpenSpace-unsigned.zip" "$WK/apps" || fail "unzip"
 A="$WK/apps/OpenSpace-apps"; [ -d "$A/OpenSpace.app" ] || fail "no OpenSpace-apps/OpenSpace.app in the zip"
 
-# 3. sign with the Developer ID: the same sign.sh and entitlements the Mini tested
+# 3. sign with the Developer ID: the same sign.sh the Mini tested. The Developer ID uses
+# map-no-dlv.txt (no disable-library-validation: one Team ID; proved on the Air, P7 step 10,
+# reports/p7/air-dlv.md); an ad hoc dry run keeps map.txt (ad hoc code has no Team ID).
 if [ "$ID" = - ]; then
-  bash "$IN/packaging/sign.sh" "$A" - >> "$LOG" 2>&1 || fail "sign.sh"
+  ENT_MAP=${ENT_MAP:-map.txt} bash "$IN/packaging/sign.sh" "$A" - >> "$LOG" 2>&1 || fail "sign.sh"
 else
-  bash "$IN/packaging/sign.sh" "$A" "$ID" --timestamp >> "$LOG" 2>&1 || fail "sign.sh"
+  ENT_MAP=${ENT_MAP:-map-no-dlv.txt} bash "$IN/packaging/sign.sh" "$A" "$ID" --timestamp >> "$LOG" 2>&1 || fail "sign.sh"
 fi
 
 # 4. verify each app

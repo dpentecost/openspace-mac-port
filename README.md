@@ -3,7 +3,7 @@
 The scripts, patches and build settings for an unofficial port of
 [OpenSpace](https://www.openspaceproject.com) to Apple silicon Macs. OpenSpace's OpenGL runs
 through Mesa's Zink and KosmicKrisp on Vulkan, on Metal. This repository is the source offer
-for the shared app (version 0.6.0.248, port commit `bd1e933`). It is not the OpenSpace project.
+for the shared app (version 0.7.0.337, release tag `v0.7.0.337`, port commit `2b7d73b`). It is not the OpenSpace project.
 
 Supported: macOS 26.4 or later, Apple silicon. Tested on macOS 26.6 (M2) and 27.0 (M5 Pro).
 

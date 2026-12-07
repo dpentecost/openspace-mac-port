@@ -1,14 +1,14 @@
-From 5673b66095012a3c418d0ddf3a134fc053b2fa67 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 13:53:05 -0500
-Subject: [PATCH 01/15] spike 0009: vcpkg supports osx, trimmed deps
+Subject: [PATCH 01/35] spike 0009: vcpkg supports osx, trimmed deps
 
 ---
  vcpkg.json | 21 +--------------------
  1 file changed, 1 insertion(+), 20 deletions(-)
 
 diff --git a/vcpkg.json b/vcpkg.json
-index 93b3cd3a3..12040d100 100644
+index 0fa8997dcc..6ed85dd0fd 100644
 --- a/vcpkg.json
 +++ b/vcpkg.json
 @@ -5,7 +5,7 @@
@@ -66,6 +66,3 @@ index 93b3cd3a3..12040d100 100644
      {
        "name": "vcpkg-cmake",
        "host": true
--- 
-2.54.0 (Apple Git-157)
-

@@ -1,7 +1,7 @@
-From a144bbd459406721be30fa3ebcf5c3b068d16dbd Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 18:47:39 -0500
-Subject: [PATCH] macOS: the launcher starts the show in a fresh process
+Subject: [PATCH 33/35] macOS: the launcher starts the show in a fresh process
  (option S)
 
 Qt makes the process's NSApplication a QNSApplication and keeps its application menu
@@ -19,6 +19,9 @@ no working Cmd-Q and crashed in CEF's shutdown; macOS 27 did not mind.) Before t
 Contents/Resources/open-ui.sh in a session of its own, which waits for the web UI's port
 and opens it in Safari, as the start apps do. Without a separate show binary the launcher
 goes on in its own process, as upstream. The show binary itself never links Qt.
+Both new processes get only stdin, stdout and stderr from the launcher
+(POSIX_SPAWN_CLOEXEC_DEFAULT, posix_spawn_file_actions_addinherit_np): none of its other
+descriptors.
 
 Only compiled with the launcher (OPENSPACE_HAS_LAUNCHER) on macOS.
 
@@ -26,14 +29,14 @@ Upstream would:
 - split the launcher into its own executable that links only what it needs, instead of
   a second build of OpenSpace with the launcher in it.
 ---
- apps/OpenSpace/main.cpp | 102 ++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 102 insertions(+)
+ apps/OpenSpace/main.cpp | 118 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 118 insertions(+)
 
 diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
-index 72f6aa9..1c581cc 100644
+index d3104cb26e..b0172be0b4 100644
 --- a/apps/OpenSpace/main.cpp
 +++ b/apps/OpenSpace/main.cpp
-@@ -93,6 +93,14 @@
+@@ -93,6 +93,15 @@
  #endif // OPENSPACE_BREAK_ON_FLOATING_POINT_EXCEPTION
  
  #ifdef OPENSPACE_HAS_LAUNCHER
@@ -42,17 +45,41 @@ index 72f6aa9..1c581cc 100644
 +#include <unistd.h>
 +#include <cerrno>
 +#include <cstring>
++#include <fcntl.h>
 +#include <optional>
 +extern char** environ;
 +#endif // __APPLE__
  #include <launcherwindow.h>
  #include <QApplication>
  #include <QMessageBox>
-@@ -517,6 +525,84 @@ void mainInitFunc(GLFWwindow*) {
+@@ -517,6 +526,99 @@ void mainInitFunc(GLFWwindow*) {
  
  
  
 +#if defined(OPENSPACE_HAS_LAUNCHER) && defined(__APPLE__)
++// Starts a process in a session of its own that gets only stdin, stdout and stderr from
++// the launcher (POSIX_SPAWN_CLOEXEC_DEFAULT): none of the launcher's other descriptors,
++// such as Qt's, its log files or sockets
++int osmacSpawn(pid_t* pid, const char* path, char* const argv[]) {
++    posix_spawnattr_t attr;
++    posix_spawnattr_init(&attr);
++    posix_spawnattr_setflags(
++        &attr,
++        static_cast<short>(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
++    );
++    posix_spawn_file_actions_t actions;
++    posix_spawn_file_actions_init(&actions);
++    for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
++        if (fcntl(fd, F_GETFD) != -1) {
++            posix_spawn_file_actions_addinherit_np(&actions, fd);
++        }
++    }
++    const int r = posix_spawn(pid, path, &actions, &attr, argv, environ);
++    posix_spawn_file_actions_destroy(&actions);
++    posix_spawnattr_destroy(&attr);
++    return r;
++}
++
 +// macOS port, option S: start the show binary as a new process and end the launcher (see main()).
 +// Before that, a small script in the bundle (Contents/Resources/open-ui.sh) is started in
 +// a session of its own: it waits for the web UI's port and opens the UI in Safari, as the
@@ -92,16 +119,12 @@ index 72f6aa9..1c581cc 100644
 +    const std::filesystem::path openUi =
 +        self.parent_path().parent_path() / "Resources" / "open-ui.sh";
 +    if (std::filesystem::is_regular_file(openUi)) {
-+        posix_spawnattr_t attr;
-+        posix_spawnattr_init(&attr);
-+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
 +        const std::string script = openUi.string();
 +        char* const spawnArgs[] = {
 +            const_cast<char*>("/bin/bash"), const_cast<char*>(script.c_str()), nullptr
 +        };
 +        pid_t pid = 0;
-+        posix_spawn(&pid, "/bin/bash", nullptr, &attr, spawnArgs, environ);
-+        posix_spawnattr_destroy(&attr);
++        osmacSpawn(&pid, "/bin/bash", spawnArgs);
 +    }
 +
 +    LINFO(std::format("Starting the show process '{}'", show));
@@ -115,12 +138,8 @@ index 72f6aa9..1c581cc 100644
 +    // a launcher that had already registered as an app (Qt); macOS 27 did not mind. The
 +    // show starts in a session of its own, as a start app's or a Terminal start, and this
 +    // process ends
-+    posix_spawnattr_t showAttr;
-+    posix_spawnattr_init(&showAttr);
-+    posix_spawnattr_setflags(&showAttr, POSIX_SPAWN_SETSID);
 +    pid_t showPid = 0;
-+    const int r = posix_spawn(&showPid, show.c_str(), nullptr, &showAttr, argv.data(), environ);
-+    posix_spawnattr_destroy(&showAttr);
++    const int r = osmacSpawn(&showPid, show.c_str(), argv.data());
 +    if (r == 0) {
 +        LogMgr.flushLogs();
 +        _exit(EXIT_SUCCESS);
@@ -133,7 +152,7 @@ index 72f6aa9..1c581cc 100644
  // osmac: frame timing for measured runs, off unless OSMAC_FRAME_LOG names a file. Then,
  // per frame, "F,<unix s>,<frame interval ms>" (taken at the start of each frame, swap to
  // swap) and "G,<unix s>,<GPU ms>" lines go to that file; the GPU time comes from a pair of
-@@ -1657,6 +1743,22 @@ int main(int argc, char* argv[]) {
+@@ -1657,6 +1759,22 @@ int main(int argc, char* argv[]) {
          if (!launcher.wasLaunchSelected()) {
              exit(EXIT_SUCCESS);
          }
@@ -156,6 +175,3 @@ index 72f6aa9..1c581cc 100644
          glfwInit();
  
          // We are just reloading the configuration file here in case the user has changed
--- 
-2.54.0 (Apple Git-157)
-

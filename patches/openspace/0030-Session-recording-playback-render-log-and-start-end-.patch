@@ -1,7 +1,7 @@
-From d59e9a831ffac4bb1b8d89f6aa225440367bdafa Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 17:38:33 -0500
-Subject: [PATCH 30/33] Session recording playback: render log and start, end
+Subject: [PATCH 27/35] Session recording playback: render log and start, end
  and hold controls for frame output
 
 For fixed-step offline renders driven by a script (the port's render path, P4). All off
@@ -26,7 +26,7 @@ Upstream would:
  1 file changed, 136 insertions(+), 5 deletions(-)
 
 diff --git a/src/interaction/sessionrecordinghandler.cpp b/src/interaction/sessionrecordinghandler.cpp
-index a761d0b..1ed2c61 100644
+index a761d0ba58..1ed2c614c6 100644
 --- a/src/interaction/sessionrecordinghandler.cpp
 +++ b/src/interaction/sessionrecordinghandler.cpp
 @@ -64,6 +64,36 @@
@@ -222,6 +222,3 @@ index a761d0b..1ed2c61 100644
      if (!focusRenderable || focusRenderable->renderedWithDesiredData()) {
          return _playback.saveScreenshots.deltaTime;
      }
--- 
-2.54.0 (Apple Git-157)
-

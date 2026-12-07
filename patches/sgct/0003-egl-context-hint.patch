@@ -1,8 +1,8 @@
 diff --git a/src/engine.cpp b/src/engine.cpp
-index 600da7a6..ed7797e8 100644
+index 673381a5..4d7e3cb6 100644
 --- a/src/engine.cpp
 +++ b/src/engine.cpp
-@@ -375,6 +375,11 @@ void Engine::initialize() {
+@@ -365,6 +365,11 @@ void Engine::initialize() {
  
      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);

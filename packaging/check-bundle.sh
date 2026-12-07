@@ -2,9 +2,11 @@
 # Checks an OpenSpace.app (or a folder of apps) for P6 step 5's rules, after every bundle build
 # and again after signing.
 #
-# usage: packaging/check-bundle.sh <app or folder> [<id>]
-#   writes reports/p6/check-bundle-<id>.txt (id defaults to the app's folder name) and prints
-#   its summary; exits 1 if any rule fails.
+# usage: packaging/check-bundle.sh <app or folder> [<id>] [<report dir>]
+#   writes <report dir>/check-bundle-<id>.txt (id defaults to the app's folder name) and prints
+#   its summary; exits 1 if any rule fails. The report folder is the third argument, else
+#   $REPORT_DIR, else the current stage's: the highest reports/p<N>[a-z] (P7b; it was always
+#   reports/p6 before).
 #
 # For every Mach-O file in it (found with `file`, not by name):
 #   - no load command or rpath naming /Users/, /opt/homebrew, /usr/local or the port's folder;
@@ -20,8 +22,9 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 . "$REPO/pins.env"
 APP=${1:?usage: check-bundle.sh <app or folder> [id]}
 ID=${2:-$(basename "$APP" .app)}
-OUT="$REPO/reports/p6/check-bundle-$ID.txt"
-mkdir -p "$REPO/reports/p6"
+REPORT_DIR=${3:-${REPORT_DIR:-$(ls -d "$REPO"/reports/p[0-9]* | grep -E '/p[0-9]+[a-z]?$' | sort -V | tail -1)}}
+mkdir -p "$REPORT_DIR"
+OUT="$REPORT_DIR/check-bundle-$ID.txt"
 /usr/bin/python3 -I - "$APP" "$OUT" "$MACOS_FLOOR" "$REPO" <<'PY'
 import os, re, subprocess, sys
 app, out, floor, repo = sys.argv[1:5]

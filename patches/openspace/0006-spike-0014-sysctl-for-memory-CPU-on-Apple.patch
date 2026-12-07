@@ -1,14 +1,14 @@
-From ae6683ad166ddaee153f3c1ac7d66a8560c4f2d1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 13:54:46 -0500
-Subject: [PATCH 06/15] spike 0014: sysctl for memory/CPU on Apple
+Subject: [PATCH 05/35] spike 0014: sysctl for memory/CPU on Apple
 
 ---
  .../generalcapabilitiescomponent.cpp          | 32 ++++++++++++++++++-
  1 file changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/src/systemcapabilities/generalcapabilitiescomponent.cpp b/src/systemcapabilities/generalcapabilitiescomponent.cpp
-index c2efcec8c..09d8dfec2 100644
+index 7e6d077fec..318df853e6 100644
 --- a/src/systemcapabilities/generalcapabilitiescomponent.cpp
 +++ b/src/systemcapabilities/generalcapabilitiescomponent.cpp
 @@ -42,7 +42,11 @@ typedef void (WINAPI* PGNSI)(LPSYSTEM_INFO);
@@ -68,6 +68,3 @@ index c2efcec8c..09d8dfec2 100644
      FILE* file = nullptr;
      const unsigned int maxSize = 2048;
      char line[maxSize];
--- 
-2.54.0 (Apple Git-157)
-

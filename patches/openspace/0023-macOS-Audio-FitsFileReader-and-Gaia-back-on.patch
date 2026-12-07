@@ -1,7 +1,7 @@
-From 81d3240510cf22f26fd86d7519bd5efb4d052991 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 16:48:22 -0500
-Subject: [PATCH 23/24] macOS: Audio, FitsFileReader and Gaia back on
+Subject: [PATCH 21/35] macOS: Audio, FitsFileReader and Gaia back on
 
 vcpkg.json gets ccfits, cfitsio[curl] and soloud back (patch 0001 had trimmed them).
 The SoLoud overlay port supports osx and builds SoLoud's CoreAudio backend there.
@@ -15,7 +15,7 @@ asset now checks for that instead (Mesa's Zink gives 4.6).
  4 files changed, 16 insertions(+), 6 deletions(-)
 
 diff --git a/data/assets/scene/milkyway/gaia/gaiastars.asset b/data/assets/scene/milkyway/gaia/gaiastars.asset
-index 7ace479..ef1ba7f 100644
+index 7ace479894..ef1ba7f0be 100644
 --- a/data/assets/scene/milkyway/gaia/gaiastars.asset
 +++ b/data/assets/scene/milkyway/gaia/gaiastars.asset
 @@ -1,6 +1,7 @@
@@ -30,7 +30,7 @@ index 7ace479..ef1ba7f 100644
  end
  
 diff --git a/support/vcpkg/ports/soloud/portfile.cmake b/support/vcpkg/ports/soloud/portfile.cmake
-index 18adf6a..ba31287 100644
+index 18adf6aa08..ba3128778e 100644
 --- a/support/vcpkg/ports/soloud/portfile.cmake
 +++ b/support/vcpkg/ports/soloud/portfile.cmake
 @@ -33,12 +33,15 @@ else()
@@ -51,7 +51,7 @@ index 18adf6a..ba31287 100644
  
  # SoLoud decodes MP3 through the vendored dr_mp3.h, which selects its NEON SIMD path on
 diff --git a/support/vcpkg/ports/soloud/vcpkg.json b/support/vcpkg/ports/soloud/vcpkg.json
-index 57a3a55..22412f3 100644
+index 57a3a55874..22412f30cb 100644
 --- a/support/vcpkg/ports/soloud/vcpkg.json
 +++ b/support/vcpkg/ports/soloud/vcpkg.json
 @@ -1,11 +1,11 @@
@@ -69,7 +69,7 @@ index 57a3a55..22412f3 100644
      {
        "name": "alsa",
 diff --git a/vcpkg.json b/vcpkg.json
-index 12040d1..d8f34eb 100644
+index 6ed85dd0fd..4316e53484 100644
 --- a/vcpkg.json
 +++ b/vcpkg.json
 @@ -19,6 +19,11 @@
@@ -92,6 +92,3 @@ index 12040d1..d8f34eb 100644
      {
        "name": "sgct",
        "features": ["calibrator"]
--- 
-2.54.0 (Apple Git-157)
-

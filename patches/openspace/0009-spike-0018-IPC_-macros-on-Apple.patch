@@ -1,14 +1,14 @@
-From 43ac22499b9d39974e1b2a3e96aa93bc08f8b021 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 14:12:27 -0500
-Subject: [PATCH 09/15] spike 0018: IPC_* macros on Apple
+Subject: [PATCH 08/35] spike 0018: IPC_* macros on Apple
 
 ---
  src/misc/sharedmemory.cpp | 3 +++
  1 file changed, 3 insertions(+)
 
 diff --git a/src/misc/sharedmemory.cpp b/src/misc/sharedmemory.cpp
-index e9fd1d0ae..18f576feb 100644
+index e9fd1d0aed..18f576feba 100644
 --- a/src/misc/sharedmemory.cpp
 +++ b/src/misc/sharedmemory.cpp
 @@ -35,9 +35,12 @@
@@ -24,6 +24,3 @@ index e9fd1d0ae..18f576feb 100644
  #endif // WIN32
  
  namespace {
--- 
-2.54.0 (Apple Git-157)
-

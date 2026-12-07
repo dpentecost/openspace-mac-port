@@ -1,14 +1,14 @@
-From 2a6129eb4b30dfd7e7ab0d25451bbc4621ad3011 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 15:10:20 -0500
-Subject: [PATCH 15/15] spike 0024: P8 df64 precise locals
+Subject: [PATCH 14/35] spike 0024: P8 df64 precise locals
 
 ---
  shaders/df64.glsl | 128 +++++++++++++++++++++++-----------------------
  1 file changed, 64 insertions(+), 64 deletions(-)
 
 diff --git a/shaders/df64.glsl b/shaders/df64.glsl
-index f6065a807..e4f14e10e 100644
+index f6065a8077..e4f14e10ea 100644
 --- a/shaders/df64.glsl
 +++ b/shaders/df64.glsl
 @@ -44,18 +44,18 @@
@@ -268,6 +268,3 @@ index f6065a807..e4f14e10e 100644
      return df64_vec3(vec3(x.x, y.x, z.x), vec3(x.y, y.y, z.y));
  }
  
--- 
-2.54.0 (Apple Git-157)
-

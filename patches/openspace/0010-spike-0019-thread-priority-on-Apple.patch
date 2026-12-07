@@ -1,14 +1,14 @@
-From a1c6ef89d90bf5b99f30d8120c8b1f78dfc81774 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 14:12:27 -0500
-Subject: [PATCH 10/15] spike 0019: thread priority on Apple
+Subject: [PATCH 09/35] spike 0019: thread priority on Apple
 
 ---
  src/misc/thread.cpp | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/misc/thread.cpp b/src/misc/thread.cpp
-index 18646598d..302a072d7 100644
+index 18646598d6..302a072d7a 100644
 --- a/src/misc/thread.cpp
 +++ b/src/misc/thread.cpp
 @@ -77,7 +77,7 @@ namespace {
@@ -20,6 +20,3 @@ index 18646598d..302a072d7 100644
          switch (c) {
              case ThreadPriorityClass::Idle:   return SCHED_OTHER;
              case ThreadPriorityClass::Normal: return SCHED_OTHER;
--- 
-2.54.0 (Apple Git-157)
-

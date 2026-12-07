@@ -1,0 +1,889 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Sun, 6 Dec 2026 03:16:14 -0500
+Subject: [PATCH 35/35] OpenSpace-compat: the float shaders follow upstream's
+ 4.6 and reverse depth changes
+
+hn-88's OpenSpace-compat (0014) adds a float copy (*_float.glsl) of 35 shaders, for GPUs
+without doubles. Upstream changed the double originals after compat 5db46ff was made:
+
+- 5149108 (3 Dec): `#version __CONTEXT__` becomes `#version 460 core`, and the shader
+  preprocessor no longer replaces __CONTEXT__, so the copies would not compile;
+- 8142b63 (3 Dec, reverse depth): `gl_Position.z = 0.0` becomes `z_normalization(...)`
+  (powerscalingmath.glsl), and the shadow maps in renderer_fs use reversed depth;
+- 1b1f0e3 and 28dcae7: explicit texture gradients before fragment-dependent branches,
+  undefined pow and atan arguments avoided, the point cloud's RGB colour.
+
+Each float copy gets its original's change. 31 by applying the original's diff; grid_vs,
+gaia_point_gs and geojson_vs by hand, the same edit; gaia_tonemapping_point_fs is the new
+original with compat's float projection block. No __CONTEXT__ and no z = 0 is left.
+(OpenSpace Mac port, P7b re-pin to 5149108.)
+---
+ .../shaders/atmosphere_deferred_fs_float.glsl |  2 +-
+ modules/base/shaders/arrow_vs_float.glsl      |  7 +-
+ modules/base/shaders/grid_vs_float.glsl       |  6 +-
+ modules/base/shaders/line_vs_float.glsl       |  7 +-
+ .../base/shaders/model_depth_vs_float.glsl    |  2 +-
+ modules/base/shaders/model_vs_float.glsl      |  2 +-
+ .../pointcloud/pointcloud_gs_float.glsl       |  5 +-
+ .../shaders/renderabletrail_vs_float.glsl     |  2 +-
+ .../shaders/dumesh_vs_float.glsl              |  2 +-
+ .../shaders/fieldlinessequence_vs_float.glsl  |  6 +-
+ modules/gaia/shaders/gaia_point_gs_float.glsl |  6 +-
+ modules/gaia/shaders/gaia_ssbo_vs_float.glsl  |  2 +-
+ .../gaia_tonemapping_point_fs_float.glsl      | 78 +++++++++++++++----
+ .../galaxy/shaders/billboard_gs_float.glsl    |  2 +-
+ modules/galaxy/shaders/points_vs_float.glsl   |  2 +-
+ .../shaders/raycasterbounds_vs_float.glsl     |  2 +-
+ .../shaders/advanced_rings_vs_float.glsl      |  2 +-
+ .../shaders/geojson_points_gs_float.glsl      |  2 +-
+ .../shaders/geojson_vs_float.glsl             |  7 +-
+ .../shaders/globalrenderer_vs_float.glsl      |  2 +-
+ .../shaders/localrenderer_vs_float.glsl       |  2 +-
+ .../shaders/renderer_fs_float.glsl            | 50 +++++++-----
+ .../shaders/rings_geom_vs_float.glsl          |  2 +-
+ .../globebrowsing/shaders/rings_vs_float.glsl |  2 +-
+ .../spacecraftimageprojection_fs_float.glsl   | 22 ++++--
+ .../spacecraftimageprojection_vs_float.glsl   |  9 ++-
+ .../shaders/constellationlines_vs_float.glsl  |  2 +-
+ modules/space/shaders/fluxnodes_vs_float.glsl |  4 +-
+ .../space/shaders/keplerpoints_gs_float.glsl  |  2 +-
+ .../space/shaders/keplerpoints_vs_float.glsl  |  2 +-
+ .../space/shaders/keplertrails_vs_float.glsl  |  2 +-
+ modules/space/shaders/star_gs_float.glsl      |  2 +-
+ modules/space/shaders/star_vs_float.glsl      |  2 +-
+ .../space/shaders/travelspeed_vs_float.glsl   |  6 +-
+ 34 files changed, 168 insertions(+), 87 deletions(-)
+
+diff --git a/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl b/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
+index de1b135e18..abd2635068 100644
+--- a/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
++++ b/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
+@@ -62,7 +62,7 @@
+ // This guarantees smooth, artifact-free rendering on GPUs/drivers lacking fp64.
+ // ---------------------------------------------------------------------------
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "df64.glsl"
+ #include "floatoperations.glsl"
+diff --git a/modules/base/shaders/arrow_vs_float.glsl b/modules/base/shaders/arrow_vs_float.glsl
+index 67bbaf951c..e86285bd53 100644
+--- a/modules/base/shaders/arrow_vs_float.glsl
++++ b/modules/base/shaders/arrow_vs_float.glsl
+@@ -22,7 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
++
++#include "powerscaling/powerscalingmath.glsl"
+ 
+ layout(location = 0) in vec3 in_position;
+ layout(location = 1) in vec3 in_normal;
+@@ -43,6 +45,5 @@ void main() {
+   out_data.depth = gl_Position.w;
+   out_data.normal = normalize(normalTransform * in_normal);
+ 
+-  // Set z to 0 to disable near and far plane, unique handling for perspective in space
+-  gl_Position.z = 0.0;
++  gl_Position = z_normalization(gl_Position);
+ }
+diff --git a/modules/base/shaders/grid_vs_float.glsl b/modules/base/shaders/grid_vs_float.glsl
+index 038ee4fc75..db14599d54 100644
+--- a/modules/base/shaders/grid_vs_float.glsl
++++ b/modules/base/shaders/grid_vs_float.glsl
+@@ -22,8 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
++#include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+ 
+ // osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
+@@ -77,9 +78,8 @@ void main() {
+       osmacLineExpandClip(positionClipSpace, otherClipSpace, neighborClipSpace, osmacCorner);
+   }
+ #endif
+-  positionClipSpace.z = 0.0;
+   out_data.depthClipSpace = positionClipSpace.w;
+-  gl_Position = positionClipSpace;
++  gl_Position = z_normalization(positionClipSpace);
+ 
+   out_data.positionViewSpace = df64_mat4_mul_vec4(
+     modelView_hi,
+diff --git a/modules/base/shaders/line_vs_float.glsl b/modules/base/shaders/line_vs_float.glsl
+index d57617503f..be6db4c7ff 100644
+--- a/modules/base/shaders/line_vs_float.glsl
++++ b/modules/base/shaders/line_vs_float.glsl
+@@ -22,7 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
++
++#include "powerscaling/powerscalingmath.glsl"
+ 
+ // osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
+ #if #{osmacLineQuads}
+@@ -61,6 +63,5 @@ void main() {
+   gl_Position = projectionTransform * out_data.positionViewSpace;
+   out_data.depth = gl_Position.w;
+ 
+-  // Set z to 0 to disable near and far plane, unique handling for perspective in space
+-  gl_Position.z = 0.0;
++  gl_Position = z_normalization(gl_Position);
+ }
+diff --git a/modules/base/shaders/model_depth_vs_float.glsl b/modules/base/shaders/model_depth_vs_float.glsl
+index 5bcc064f01..92603e1d2d 100644
+--- a/modules/base/shaders/model_depth_vs_float.glsl
++++ b/modules/base/shaders/model_depth_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "df64.glsl"
+ 
+diff --git a/modules/base/shaders/model_vs_float.glsl b/modules/base/shaders/model_vs_float.glsl
+index 23219f14a2..c64eedb41c 100644
+--- a/modules/base/shaders/model_vs_float.glsl
++++ b/modules/base/shaders/model_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl b/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl
+index b5f2a95e2a..bdcc2ac0f4 100644
+--- a/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl
++++ b/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+@@ -31,6 +31,7 @@ layout(points) in;
+ in Data {
+   flat float textureLayer;
+   flat float colorParameter;
++  flat vec3 pointColor;
+   flat float scalingParameter;
+   flat vec4 orientation; // quaternion
+ } in_data[];
+@@ -39,6 +40,7 @@ layout(triangle_strip, max_vertices = 4) out;
+ out Data {
+   flat int textureLayer;
+   flat float colorParameter;
++  flat vec3 pointColor;
+   vec2 texCoords;
+   flat float screenSpaceDepth;
+   flat vec4 positionViewSpace;
+@@ -103,6 +105,7 @@ vec3 rotateVector(vec3 v, vec4 q) {
+ void main() {
+   out_data.textureLayer = int(in_data[0].textureLayer);
+   out_data.colorParameter = in_data[0].colorParameter;
++  out_data.pointColor = in_data[0].pointColor;
+ 
+   df64_vec4 dpos = df64_mat4_mul_vec4(
+     modelMatrix_hi,
+diff --git a/modules/base/shaders/renderabletrail_vs_float.glsl b/modules/base/shaders/renderabletrail_vs_float.glsl
+index c0766b8f5b..d05d1909c5 100644
+--- a/modules/base/shaders/renderabletrail_vs_float.glsl
++++ b/modules/base/shaders/renderabletrail_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/digitaluniverse/shaders/dumesh_vs_float.glsl b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
+index e28bb50e12..9132396b10 100644
+--- a/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
++++ b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl b/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl
+index 07d883a9da..5cd46aa137 100644
+--- a/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl
++++ b/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl
+@@ -22,7 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
++
++#include "powerscaling/powerscalingmath.glsl"
+ 
+ layout(location = 0) in vec3 in_position;
+ layout(location = 1) in float in_color;
+@@ -111,6 +113,6 @@ void main() {
+   }
+ 
+   vec4 positionClipSpace = modelViewProjection * vec4(in_position, 1.0);
+-  gl_Position = vec4(positionClipSpace.xy, 0, positionClipSpace.w);
++  gl_Position = z_normalization(positionClipSpace);
+   out_data.depth = gl_Position.w;
+ }
+diff --git a/modules/gaia/shaders/gaia_point_gs_float.glsl b/modules/gaia/shaders/gaia_point_gs_float.glsl
+index 1ceb2143a9..be612749f9 100644
+--- a/modules/gaia/shaders/gaia_point_gs_float.glsl
++++ b/modules/gaia/shaders/gaia_point_gs_float.glsl
+@@ -22,9 +22,10 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "floatoperations.glsl"
++#include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+ 
+ layout(points) in;
+@@ -70,8 +71,7 @@ void main() {
+     return;
+   }
+ 
+-  gl_Position = gl_in[0].gl_Position;
+-  gl_Position.z = 0.0;
++  gl_Position = z_normalization(gl_in[0].gl_Position);
+   out_data.gPosition = in_data[0].gPosition;
+   EmitVertex();
+   EndPrimitive();
+diff --git a/modules/gaia/shaders/gaia_ssbo_vs_float.glsl b/modules/gaia/shaders/gaia_ssbo_vs_float.glsl
+index 94bf3d73e4..40a1be008c 100644
+--- a/modules/gaia/shaders/gaia_ssbo_vs_float.glsl
++++ b/modules/gaia/shaders/gaia_ssbo_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #extension GL_ARB_shader_storage_buffer_object : require
+ 
+diff --git a/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl b/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl
+index ad7a28b145..f833e69d14 100644
+--- a/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl
++++ b/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl
+@@ -34,11 +34,14 @@ uniform vec2 screenSize;
+ uniform int filterSize;
+ uniform float sigma;
+ uniform float pixelWeightThreshold;
++uniform float viewScaling;
+ 
+ const float M_PI = 3.141592653589793238462;
+ const float DefaultDepth = 3.08567758e19; // 1000 Pc
+ 
++
+ Fragment getFragment() {
++  // Use frustum params to be able to compensate for a skewed frustum (in a dome)
+   mat4 proj = projection;
+   float near = proj[3][2] / (proj[2][2] - 1.0);
+   float left = near * (proj[2][0] - 1.0) / proj[0][0];
+@@ -49,44 +52,82 @@ Fragment getFragment() {
+   float xFactor = proj[0][0];
+   float yFactor = proj[1][1];
+ 
+-  float planeAspect = yFactor / xFactor;
++  float planeAspect = yFactor / xFactor; // Equals: (right - left) / (top - bottom)
+   float screenAspect = screenSize.x / screenSize.y;
+   float fullAspect = planeAspect / screenAspect;
+ 
++  // Find screenPos in skewed frustum. uv is [0, 1]
+   vec2 screenPos =
+     in_data.texCoords * vec2(right - left, top - bottom) + vec2(left, bottom);
+ 
++  // Find our elliptic scale factors by trigonometric approximation
+   float beta = atan(length(screenPos) / near);
+   vec2 sigmaScaleFactor = vec2(1.0 / cos(beta), 1.0 / pow(cos(beta), 2.0));
+ 
+   float defaultScreen = 1200.0;
+   float scaling = screenSize.y / defaultScreen * yFactor;
+ 
++  // Scale filter size depending on screen pos
++  // The screen position can be negative, for which `pow` is undefined
++  vec2 screenPosNear = screenPos / near;
+   vec2 filterScaleFactor = vec2(
+-    pow(screenPos.x / near, 2.0) * fullAspect,
+-    pow(screenPos.y / near, 2.0)
++    screenPosNear.x * screenPosNear.x * fullAspect,
++    screenPosNear.y * screenPosNear.y
+   );
+ 
++  // Use to ignore scaling.
++  //filterScaleFactor = vec2(0.0);
++  //scaling = 1.0;
++  //sigmaScaleFactor = vec2(1.0);
++
++  // Use the following to find the origo in a skewed frustum.
++  //Fragment origoFrag;
++  //vec2 screenOrigo = vec2(-left, -bottom) / vec2(right - left, top - bottom);
++  //if (abs(screenOrigo.x - uv.x) > 0.0005 && abs(screenOrigo.y - uv.y) > 0.0005) {
++  //    origoFrag.color = vec4(0.0);
++  //}
++  //else {
++  //    origoFrag.color = vec4(1.0);
++  //}
++  //return origoFrag;
++
++  // Uncomment to compare to original filterSize (assumes origo in center of screen).
++  //screenPos = (uv - 0.5) * 2.0; // [-1, 1]
++  //filterScaleFactor = vec2(
++  //    pow(screenPos.x, 2.0),
++  //    pow(screenPos.y, 2.0)
++  //);
++
++  // Make use of the following flag this to toggle between circular and elliptic
++  // distribution.
+   bool useCircleDist = false;
+ 
++  // Apply scaling on bloom filter
+   vec2 newFilterSize = vec2(filterSize) * (1.0 + length(filterScaleFactor)) * scaling;
+ 
++  // Calculate params for a rotated Elliptic Gaussian distribution
+   float a = 0.0;
+   float b = 0.0;
+   float c = 0.0;
+   if (!useCircleDist) {
+-    float alpha = atan(screenPos.y, screenPos.x);
++    // `atan` is undefined if both arguments are 0
++    float alpha = screenPos == vec2(0.0) ? 0.0 : atan(screenPos.y, screenPos.x);
++    // Apply scaling on sigma.
+     float sigmaMajor = sigma * sigmaScaleFactor.y * scaling;
+     float sigmaMinor = sigma * sigmaScaleFactor.x * scaling;
+ 
+-    a = pow(cos(alpha), 2.0) / (2.0 * pow(sigmaMajor, 2.0)) +
+-        pow(sin(alpha), 2.0) / (2.0 * pow(sigmaMinor, 2.0));
+-    b = sin(2.0 * alpha) / (4.0 * pow(sigmaMajor, 2.0)) -
+-        sin(2.0 * alpha) / (4.0 * pow(sigmaMinor, 2.0));
+-    c = pow(sin(alpha), 2.0) / (2.0 * pow(sigmaMajor, 2.0)) +
+-        pow(cos(alpha), 2.0) / (2.0 * pow(sigmaMinor, 2.0));
++    // The sine and cosine can be negative, for which `pow` is undefined
++    float cosAlpha2 = cos(alpha) * cos(alpha);
++    float sinAlpha2 = sin(alpha) * sin(alpha);
++    float sigmaMajor2 = sigmaMajor * sigmaMajor;
++    float sigmaMinor2 = sigmaMinor * sigmaMinor;
++
++    a = cosAlpha2 / (2.0 * sigmaMajor2) + sinAlpha2 / (2.0 * sigmaMinor2);
++    b = sin(2.0 * alpha) / (4.0 * sigmaMajor2) - sin(2.0 * alpha) / (4.0 * sigmaMinor2);
++    c = sinAlpha2 / (2.0 * sigmaMajor2) + cosAlpha2 / (2.0 * sigmaMinor2);
+   }
+ 
++  // Get a [newFilterSize x newFilterSize] filter around our pixel. UV is [0, 1]
+   vec3 intensity = vec3(0.0);
+   vec2 pixelSize = 1.0 / screenSize;
+   ivec2 halfFilterSize = ivec2((newFilterSize - 1.0) / 2.0);
+@@ -94,28 +135,34 @@ Fragment getFragment() {
+     for (int x = -halfFilterSize.x; x <= halfFilterSize.x; x++) {
+       vec2 sPoint = in_data.texCoords + (pixelSize * ivec2(x, y));
+ 
++      // Calculate the contribution of this pixel (elliptic gaussian distribution)
++      float xAspect = float(x) * fullAspect;
+       float pixelWeight = exp(
+-        -(a * pow(x * fullAspect, 2.0) + 2.0 * b * x * y * fullAspect + c * pow(y, 2.0))
++        -(a * xAspect * xAspect + 2.0 * b * xAspect * float(y) + c * float(y * y))
+       );
+ 
++      // Only sample inside FBO texture and if the pixel will contribute to final color
+       if (all(greaterThan(sPoint, vec2(0.0))) && all(lessThan(sPoint, vec2(1.0))) &&
+           pixelWeight > pixelWeightThreshold)
+       {
+         vec4 sIntensity = texture(renderedTexture, sPoint);
+ 
++        // Use normal distribution function for halo/bloom effect
+         if (useCircleDist) {
+-          float circleDist = sqrt(pow(x / (1.0 + length(filterScaleFactor)), 2.0) +
+-            pow(y / (1.0 + length(filterScaleFactor)), 2.0));
++          vec2 circlePos = vec2(x, y) / (1.0 + length(filterScaleFactor));
++          float circleDist2 = dot(circlePos, circlePos);
+           intensity += sIntensity.rgb * (1.0 / (sigma * sqrt(2.0 * M_PI))) *
+-            exp(-(pow(circleDist, 2.0) / (2.0 * pow(sigma, 2.0)))) / filterSize;
++            exp(-(circleDist2 / (2.0 * sigma * sigma))) / filterSize;
+         }
+         else {
++          // Divide contribution by area of ellipse
+           intensity += sIntensity.rgb * pixelWeight * fullAspect;
+         }
+       }
+     }
+   }
+ 
++  // Tonemap intensity to color
+   intensity = pow(intensity, vec3(0.8));
+ 
+   if (length(intensity) < 0.01) {
+@@ -124,7 +171,8 @@ Fragment getFragment() {
+ 
+   Fragment frag;
+   frag.color = vec4(intensity, 1.0);
+-  frag.depth = DefaultDepth;
++  // The depth is a view space distance, so it has to be scaled like the rest of the scene
++  frag.depth = DefaultDepth * viewScaling;
+   frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
+   frag.blend = BlendModeNormal;
+ 
+diff --git a/modules/galaxy/shaders/billboard_gs_float.glsl b/modules/galaxy/shaders/billboard_gs_float.glsl
+index 78008faea5..91c00c2680 100644
+--- a/modules/galaxy/shaders/billboard_gs_float.glsl
++++ b/modules/galaxy/shaders/billboard_gs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "floatoperations.glsl"
+ #include "powerscaling/powerscalingmath.glsl"
+diff --git a/modules/galaxy/shaders/points_vs_float.glsl b/modules/galaxy/shaders/points_vs_float.glsl
+index 8ea5aff46d..6a33685654 100644
+--- a/modules/galaxy/shaders/points_vs_float.glsl
++++ b/modules/galaxy/shaders/points_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/galaxy/shaders/raycasterbounds_vs_float.glsl b/modules/galaxy/shaders/raycasterbounds_vs_float.glsl
+index 21a9398224..70fd5ba9ab 100644
+--- a/modules/galaxy/shaders/raycasterbounds_vs_float.glsl
++++ b/modules/galaxy/shaders/raycasterbounds_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl b/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl
+index f3df2668c5..2d662fc0dd 100644
+--- a/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl
++++ b/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/globebrowsing/shaders/geojson_points_gs_float.glsl b/modules/globebrowsing/shaders/geojson_points_gs_float.glsl
+index b8d4852de5..939a6b15bc 100644
+--- a/modules/globebrowsing/shaders/geojson_points_gs_float.glsl
++++ b/modules/globebrowsing/shaders/geojson_points_gs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/globebrowsing/shaders/geojson_vs_float.glsl b/modules/globebrowsing/shaders/geojson_vs_float.glsl
+index 0c2b0e8f19..ef7251de10 100644
+--- a/modules/globebrowsing/shaders/geojson_vs_float.glsl
++++ b/modules/globebrowsing/shaders/geojson_vs_float.glsl
+@@ -22,8 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
++#include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+ 
+ layout(location = 0) in vec3 in_position;
+@@ -62,8 +63,6 @@ void main() {
+ 
+   out_data.positionViewSpace = viewPos;
+   out_data.normal = normalize(normalTransform * in_normal);
+-  gl_Position = projectionTransform * out_data.positionViewSpace;
+-  // Set z to 0 to disable near and far plane, unique handling for perspective in space
+-  gl_Position.z = 0.0;
++  gl_Position = z_normalization(projectionTransform * out_data.positionViewSpace);
+   out_data.depth = gl_Position.w;
+ }
+diff --git a/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl b/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl
+index a4efde396f..dbec710a95 100644
+--- a/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl
++++ b/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "tile.glsl"
+diff --git a/modules/globebrowsing/shaders/localrenderer_vs_float.glsl b/modules/globebrowsing/shaders/localrenderer_vs_float.glsl
+index 9c7172de38..a803c148b3 100644
+--- a/modules/globebrowsing/shaders/localrenderer_vs_float.glsl
++++ b/modules/globebrowsing/shaders/localrenderer_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "tile.glsl"
+diff --git a/modules/globebrowsing/shaders/renderer_fs_float.glsl b/modules/globebrowsing/shaders/renderer_fs_float.glsl
+index 5dfd7f9eee..baae3ee80a 100644
+--- a/modules/globebrowsing/shaders/renderer_fs_float.glsl
++++ b/modules/globebrowsing/shaders/renderer_fs_float.glsl
+@@ -211,14 +211,6 @@ Fragment getFragment() {
+   Fragment frag;
+   frag.color = vec4(0.3, 0.3, 0.3, 1.0);
+ 
+-  // Skirts are vertical walls that hide gaps between neighboring tiles. They sit below
+-  // the surface and are occluded while the globe is opaque, but once the globe is faded
+-  // they become visible as stretched edges. Drop the skirt fragments when the globe is
+-  // transparent
+-  if (opacity < 1.0 && in_data.isSkirt > 0.0) {
+-    discard;
+-  }
+-
+   vec3 normal = normalize(in_data.ellipsoidNormalCameraSpace);
+ 
+ #if USE_ACCURATE_NORMALS
+@@ -326,9 +318,7 @@ Fragment getFragment() {
+   vec3 p = in_data.posObjSpace;
+   const vec3 RingPlaneNormal = vec3(0.0, 0.0, 1.0);
+ 
+-  if (abs(surfaceToSun.y) > 1e-8 &&
+-      dot(in_data.normalObjSpace, lightDirectionObjSpace) < 0.0)
+-  {
++  if (abs(surfaceToSun.y) > 1e-8) {
+     float t = rayPlaneIntersection(p, surfaceToSun, vec3(0.0), RingPlaneNormal);
+ 
+     vec3 ringIntersection = p + t * surfaceToSun;
+@@ -338,16 +328,28 @@ Fragment getFragment() {
+     // See advanced_rings_fs.glsl for explanation of textureOffset
+     float texCoord = (tx - textureOffset.x) / (textureOffset.y - textureOffset.x);
+ 
+-    if (texCoord >= 0.0 && texCoord <= 1.0) {
++    // The ring textures are sampled inside branches that depend on the fragment, where
++    // implicit derivatives are undefined, so they are calculated before the branches
++    float texCoordDx = dFdx(texCoord);
++    float texCoordDy = dFdy(texCoord);
++
++    if (dot(in_data.normalObjSpace, lightDirectionObjSpace) < 0.0 &&
++        texCoord >= 0.0 && texCoord <= 1.0)
++    {
+       // Sample ring transparency texture
+-      float ringOpacity = texture(ringTextureTransparency, texCoord).r;
++      float ringOpacity = textureGrad(
++        ringTextureTransparency,
++        texCoord,
++        texCoordDx,
++        texCoordDy
++      ).r;
+ 
+       // Increase the shadow darkness factor with low angle to simulate the light having
+       // to pass through more material
+       float angleFactor = clamp(abs(-dot(RingPlaneNormal, surfaceToSun)) / 2.0, 0.0, 0.3);
+       // Calculate shadow factor based on ring opacity
+       shadow = clamp(ringOpacity + angleFactor, 0.05, 1.0);
+-      lightColor = texture(ringTextureColor, texCoord).rgb;
++      lightColor = textureGrad(ringTextureColor, texCoord, texCoordDx, texCoordDy).rgb;
+     }
+   }
+ 
+@@ -365,18 +367,20 @@ Fragment getFragment() {
+   for (int idx = 0; idx < nDepthMaps; idx++) {
+     vec2 ssz = 1.0 / textureSize(lightDepthMaps[idx], 0);
+     vec4 pls = in_data.positionsLightspace[idx];
+-    vec3 coords = 0.5 + 0.5 * pls.xyz / pls.w;
++    // The depth maps use reversed depth, so z is already in [0, 1] with 1 at the near
++    // plane of the light
++    vec3 coords = vec3(0.5 + 0.5 * pls.xy / pls.w, pls.z / pls.w);
+     for (int x = -Size; x <= Size; x++) {
+       for (int y = -Size; y <= Size; y++) {
+         float depth = texture(lightDepthMaps[idx], coords.xy + vec2(x, y) * ssz).r;
+         // inside of the far plane of the frustum
+-        if (coords.z < 1.0) {
+-          accum -= float(depth < coords.z - Bias) / Norm;
++        if (coords.z > 0.0) {
++          accum -= float(depth > coords.z + Bias) / Norm;
+         }
+         else {
+           // outside of the far plane of the frustum, typically happens with long shadows
+           // cast on the surface of a globe
+-          accum -= float(depth < 1.0) / Norm;
++          accum -= float(depth > 0.0) / Norm;
+         }
+       }
+     }
+@@ -388,6 +392,16 @@ Fragment getFragment() {
+   frag.color.xyz *= mix(max(0.0, accum), 1.0, Ambience);
+ #endif // USE_DEPTHMAP_SHADOWS && nDepthMaps > 0
+ 
++  // Skirts are vertical walls that hide gaps between neighboring tiles. They sit below
++  // the surface and are occluded while the globe is opaque, but once the globe is faded
++  // they become visible as stretched edges. Drop the skirt fragments when the globe is
++  // transparent. This happens at the end as implicit derivatives, which are needed for
++  // the texture lookups above, are undefined after a `discard` that only applies to
++  // some of the fragments
++  if (opacity < 1.0 && in_data.isSkirt > 0.0) {
++    discard;
++  }
++
+   frag.color.a *= opacity;
+   frag.color = clamp(frag.color, 0.0, 1.0);
+   return frag;
+diff --git a/modules/globebrowsing/shaders/rings_geom_vs_float.glsl b/modules/globebrowsing/shaders/rings_geom_vs_float.glsl
+index 723647ff2f..98ab8f3cca 100644
+--- a/modules/globebrowsing/shaders/rings_geom_vs_float.glsl
++++ b/modules/globebrowsing/shaders/rings_geom_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/globebrowsing/shaders/rings_vs_float.glsl b/modules/globebrowsing/shaders/rings_vs_float.glsl
+index d8989d46c2..568e116414 100644
+--- a/modules/globebrowsing/shaders/rings_vs_float.glsl
++++ b/modules/globebrowsing/shaders/rings_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl b/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl
+index be61b99c60..b550af6d12 100644
+--- a/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl
++++ b/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl
+@@ -66,20 +66,26 @@ Fragment getFragment() {
+       continue;
+     }
+ 
+-    if (planePositionSpacecraft[i].z < in_data.texCoords[i].z) {
+-      vec3 uv = in_data.texCoords[i].xyz;
+-      uv /= (SunRadius / scale[i]) * 2.0;
+-      uv += 0.5;
++    vec3 uv = in_data.texCoords[i].xyz;
++    uv /= (SunRadius / scale[i]) * 2.0;
++    uv += 0.5;
++
++    uv.x += (centerPixel[i].x / SunRadius) / 2.0;
++    uv.y -= (centerPixel[i].y / SunRadius) / 2.0;
+ 
+-      uv.x += (centerPixel[i].x / SunRadius) / 2.0;
+-      uv.y -= (centerPixel[i].y / SunRadius) / 2.0;
++    // The textures are sampled inside a branch that depends on the fragment, where
++    // implicit derivatives are undefined, so they are calculated before the branch
++    vec2 st = vec2(uv.x, 1.0 - uv.y);
++    vec2 stDx = dFdx(st);
++    vec2 stDy = dFdy(st);
+ 
+-      float intensityOrg = texture(imageryTexture[i], vec2(uv.x, 1.0 - uv.y)).r;
++    if (planePositionSpacecraft[i].z < in_data.texCoords[i].z) {
++      float intensityOrg = textureGrad(imageryTexture[i], st, stDx, stDy).r;
+       intensityOrg = contrast(intensityOrg, i);
+ 
+       vec4 res;
+       if (hasLut[i]) {
+-        res = texture(lut[i], intensityOrg);
++        res = textureLod(lut[i], intensityOrg, 0.0);
+       }
+       else {
+         res = vec4(intensityOrg, intensityOrg, intensityOrg, 1.0);
+diff --git a/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl b/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl
+index db87eca2c5..295775fc85 100644
+--- a/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl
++++ b/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+@@ -48,9 +48,14 @@ uniform int numSpacecraftCameraPlanes;
+ void main() {
+   vec4 position = vec4(in_position.xyz, 1.0);
+ 
++  // Initialize all outputs, including the ones for unused camera planes, so that no
++  // undefined values are passed to the fragment shader
++  for (int i = 0; i < MaxSpacecraftObservatories; i++) {
++    out_data.texCoords[i] = vec3(0.0);
++  }
++
+   // Transform the positions to the reference frame of the spacecraft to get tex coords
+   for (int i = 0; i < numSpacecraftCameraPlanes; i++) {
+-    out_data.texCoords[i] = vec3(0.0);
+     if (isCoronaGraph[i] || !isEnabled[i])  {
+       continue;
+     };
+diff --git a/modules/space/shaders/constellationlines_vs_float.glsl b/modules/space/shaders/constellationlines_vs_float.glsl
+index 6029a76335..9238db10b9 100644
+--- a/modules/space/shaders/constellationlines_vs_float.glsl
++++ b/modules/space/shaders/constellationlines_vs_float.glsl
+@@ -29,7 +29,7 @@
+ // across astronomical parsec coordinates.
+ // ---------------------------------------------------------------------------
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+ #include "df64.glsl"
+diff --git a/modules/space/shaders/fluxnodes_vs_float.glsl b/modules/space/shaders/fluxnodes_vs_float.glsl
+index fd9d83c4ed..b6a9928fa3 100644
+--- a/modules/space/shaders/fluxnodes_vs_float.glsl
++++ b/modules/space/shaders/fluxnodes_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ 
+@@ -228,6 +228,6 @@ void main() {
+   }
+ 
+   vec4 positionClipSpace = modelViewProjection * vec4(in_position, 1.0);
+-  gl_Position = vec4(positionClipSpace.xy, 0.0, positionClipSpace.w);
++  gl_Position = z_normalization(positionClipSpace);
+   out_data.depth = gl_Position.w;
+ }
+diff --git a/modules/space/shaders/keplerpoints_gs_float.glsl b/modules/space/shaders/keplerpoints_gs_float.glsl
+index bc0e4e7066..cce85cf2ac 100644
+--- a/modules/space/shaders/keplerpoints_gs_float.glsl
++++ b/modules/space/shaders/keplerpoints_gs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/space/shaders/keplerpoints_vs_float.glsl b/modules/space/shaders/keplerpoints_vs_float.glsl
+index c4c331d0cf..b8d13977a6 100644
+--- a/modules/space/shaders/keplerpoints_vs_float.glsl
++++ b/modules/space/shaders/keplerpoints_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ layout (location = 0) in vec3 in_vertexData; // 1: x, 2: y, 3: z
+ layout (location = 1) in vec3 in_orbitData;  // 1: timeOffset, 2: epoch, 3: period
+diff --git a/modules/space/shaders/keplertrails_vs_float.glsl b/modules/space/shaders/keplertrails_vs_float.glsl
+index fa8916bb2f..e95792e292 100644
+--- a/modules/space/shaders/keplertrails_vs_float.glsl
++++ b/modules/space/shaders/keplertrails_vs_float.glsl
+@@ -22,7 +22,7 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/space/shaders/star_gs_float.glsl b/modules/space/shaders/star_gs_float.glsl
+index e55a954b5a..3f6a084aa5 100644
+--- a/modules/space/shaders/star_gs_float.glsl
++++ b/modules/space/shaders/star_gs_float.glsl
+@@ -37,7 +37,7 @@
+ //    native single-precision float ALUs without any fp64 software emulation penalty.
+ // ---------------------------------------------------------------------------
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ #include "powerscaling/powerscalingmath.glsl"
+ #include "df64.glsl"
+diff --git a/modules/space/shaders/star_vs_float.glsl b/modules/space/shaders/star_vs_float.glsl
+index 1a7cdc89b1..17445b935f 100644
+--- a/modules/space/shaders/star_vs_float.glsl
++++ b/modules/space/shaders/star_vs_float.glsl
+@@ -29,7 +29,7 @@
+ // GPUs and drivers lacking hardware fp64 support.
+ // ---------------------------------------------------------------------------
+ 
+-#version __CONTEXT__
++#version 460 core
+ 
+ layout(location = 0) in vec3 in_position;
+ layout(location = 1) in vec3 in_bvLumAbsMag;
+diff --git a/modules/space/shaders/travelspeed_vs_float.glsl b/modules/space/shaders/travelspeed_vs_float.glsl
+index af39b66607..fb22fc8a4a 100644
+--- a/modules/space/shaders/travelspeed_vs_float.glsl
++++ b/modules/space/shaders/travelspeed_vs_float.glsl
+@@ -22,7 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
++
++#include "powerscaling/powerscalingmath.glsl"
+ 
+ // osmac (P5): lines as quads (shaders/osmaclinequads.glsl)
+ #if #{osmacLineQuads}
+@@ -80,5 +82,5 @@ void main() {
+     out_data.finalColor = vec4(1.0, 1.0, 0.0, 1.0);
+   }
+ 
+-  gl_Position.z = 0.0;
++  gl_Position = z_normalization(gl_Position);
+ }

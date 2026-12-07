@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the Qt launcher for the app bundle (P6 step 6, option S): OpenSpace with the launcher
-# on (patch 0036 makes it execv the show binary beside it), linked against the DYNAMIC Qt 6
+# on (patch 0036 makes it start the show binary beside it as a new process), linked against the DYNAMIC Qt 6
 # frameworks of scripts/p5b/build-qt.sh, never a static Qt (LGPL).
 #
 # Why a source copy: OpenSpace's CMakeLists.txt puts bin/ in the source folder, so a second

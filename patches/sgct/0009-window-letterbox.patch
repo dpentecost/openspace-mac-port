@@ -2,10 +2,11 @@ SGCT letterbox window option for the OpenSpace Mac port (P3b): draw the framebuf
 largest centred rectangle of its own aspect ratio, black around it; keep a windowed window at
 that aspect ratio; keep the display's refresh rate in full screen. See P3b-KICKOFF.md step 2.
 
-diff -ruN a/include/sgct/config.h b/include/sgct/config.h
---- a/include/sgct/config.h	2026-11-18 13:55:44
-+++ b/include/sgct/config.h	2026-11-18 13:55:44
-@@ -394,6 +394,9 @@
+diff --git a/include/sgct/config.h b/include/sgct/config.h
+index a0e4f908..cbff1f8b 100644
+--- a/include/sgct/config.h
++++ b/include/sgct/config.h
+@@ -366,6 +366,9 @@ struct SGCT_EXPORT Window {
      std::optional<bool> shouldAutoiconify;
      std::optional<bool> hideMouseCursor;
      std::optional<bool> isFloating;
@@ -15,10 +16,11 @@ diff -ruN a/include/sgct/config.h b/include/sgct/config.h
      std::optional<bool> alwaysRender;
      std::optional<bool> isHidden;
      std::optional<bool> takeScreenshot;
-diff -ruN a/include/sgct/window.h b/include/sgct/window.h
---- a/include/sgct/window.h	2026-11-18 13:55:44
-+++ b/include/sgct/window.h	2026-11-18 13:55:44
-@@ -396,6 +396,10 @@
+diff --git a/include/sgct/window.h b/include/sgct/window.h
+index 8dd09893..4ae38486 100644
+--- a/include/sgct/window.h
++++ b/include/sgct/window.h
+@@ -401,6 +401,10 @@ private:
      bool _isFullScreen;
      bool _shouldAutoiconify;
      bool _isFloating;
@@ -29,9 +31,10 @@ diff -ruN a/include/sgct/window.h b/include/sgct/window.h
      bool _shouldRenderWhileHidden;
      uint8_t _nAASamples;
      bool _useFXAA;
-diff -ruN a/sgct.schema.json b/sgct.schema.json
---- a/sgct.schema.json	2026-11-18 13:55:44
-+++ b/sgct.schema.json	2026-11-18 13:55:44
+diff --git a/sgct.schema.json b/sgct.schema.json
+index 9cdcab40..9bb67a2d 100644
+--- a/sgct.schema.json
++++ b/sgct.schema.json
 @@ -454,6 +454,7 @@
          "autoiconify": { "type": "boolean" },
          "hidemousecursor": { "type": "boolean" },
@@ -40,10 +43,11 @@ diff -ruN a/sgct.schema.json b/sgct.schema.json
          "alwaysrender": { "type": "boolean" },
          "hidden": { "type": "boolean" },
          "takescreenshot": { "type": "boolean" },
-diff -ruN a/src/config.cpp b/src/config.cpp
---- a/src/config.cpp	2026-11-18 13:55:44
-+++ b/src/config.cpp	2026-11-18 13:55:44
-@@ -1745,6 +1745,7 @@
+diff --git a/src/config.cpp b/src/config.cpp
+index d0df8720..02051e82 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -1644,6 +1644,7 @@ static void from_json(const nlohmann::json& j, Window& w) {
      parseValue(j, "fullscreen", w.isFullScreen);
      parseValue(j, "autoiconify", w.shouldAutoiconify);
      parseValue(j, "floating", w.isFloating);
@@ -51,21 +55,22 @@ diff -ruN a/src/config.cpp b/src/config.cpp
      parseValue(j, "alwaysrender", w.alwaysRender);
      parseValue(j, "hidden", w.isHidden);
  
-@@ -1878,6 +1879,10 @@
- 
-     if (w.isFloating.has_value()) {
+@@ -1779,6 +1780,10 @@ static void to_json(nlohmann::json& j, const Window& w) {
          j["floating"] = *w.isFloating;
-+    }
-+
-+    if (w.letterbox.has_value()) {
-+        j["letterbox"] = *w.letterbox;
      }
  
++    if (w.letterbox.has_value()) {
++        j["letterbox"] = *w.letterbox;
++    }
++
      if (w.alwaysRender.has_value()) {
-diff -ruN a/src/window.cpp b/src/window.cpp
---- a/src/window.cpp	2026-11-18 13:55:44
-+++ b/src/window.cpp	2026-11-18 13:55:44
-@@ -540,6 +540,7 @@
+         j["alwaysrender"] = *w.alwaysRender;
+     }
+diff --git a/src/window.cpp b/src/window.cpp
+index aafc2024..88ccb2fa 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -546,6 +546,7 @@ Window::Window(const config::Window& window)
      , _isFullScreen(window.isFullScreen.value_or(false))
      , _shouldAutoiconify(window.shouldAutoiconify.value_or(false))
      , _isFloating(window.isFloating.value_or(false))
@@ -73,7 +78,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
      , _shouldRenderWhileHidden(window.alwaysRender.value_or(false))
      , _nAASamples(window.msaa.value_or(1))
      , _useFXAA(window.useFxaa.value_or(false))
-@@ -846,6 +847,9 @@
+@@ -852,6 +853,9 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
          glfwWindowHint(GLFW_RED_BITS, currentMode->redBits);
          glfwWindowHint(GLFW_GREEN_BITS, currentMode->greenBits);
          glfwWindowHint(GLFW_BLUE_BITS, currentMode->blueBits);
@@ -83,7 +88,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
      }
  
      // Create a windowed window where it belongs. Created on the main display and moved
-@@ -957,6 +961,10 @@
+@@ -928,6 +932,10 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
          if (_windowPos) {
              glfwSetWindowPos(_windowHandle, _windowPos->x, _windowPos->y);
          }
@@ -94,7 +99,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
          glfwSetWindowSizeCallback(
              _windowHandle,
              [](GLFWwindow* window, int width, int height) {
-@@ -1389,8 +1397,47 @@
+@@ -1362,8 +1370,47 @@ void Window::renderFBOTexture() {
          static_cast<int>(std::ceil(scale().y * _windowSize.y))
      );
  
@@ -142,7 +147,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  
      bool maskShaderSet = false;
      const std::vector<std::unique_ptr<Viewport>>& vps = _viewports;
-@@ -1432,6 +1479,7 @@
+@@ -1394,6 +1441,7 @@ void Window::renderFBOTexture() {
                  BufferMode::BackBufferBlack,
                  FrustumMode::StereoRight
              );

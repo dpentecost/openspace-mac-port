@@ -20,6 +20,12 @@
 #               triplet triplets/arm64-osx-floor.cmake, and OpenSpace itself, for MACOS_FLOOR;
 #               HANDOFF defaults to syphon (no NDI, D1). The developer build is untouched.
 #   OS_TREE, VCPKG_TRIPLET, VCPKG_OVERLAY, VCPKG_INSTALLED   the parts PRODUCT=1 sets
+#   MIRROR=1    every source from the port's mirrors (P7 step 3, tools/p7/mirror.sh), never the
+#               network: git's URLs for the MIRROR_HOSTS (pins.env) are rewritten to
+#               $MIRROR_DIR/<host>/... (submodules too), git may use local repositories only
+#               (GIT_ALLOW_PROTOCOL=file), vcpkg's asset cache is filled from
+#               $MIRROR_DIR/vcpkg-assets and vcpkg may not download (x-block-origin).
+#               Each MIRROR_<source> in pins.env must exist first.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,6 +64,23 @@ BREW=/opt/homebrew
 export PATH="$BREW/bin:$PATH"
 mkdir -p "$WORK"/{src,build,prefix,logs,data}
 TIMES="$WORK/logs/build-times.txt"
+
+ASSET_BLOCK=""
+if [ "${MIRROR:-0}" = 1 ]; then
+    [ -d "$MIRROR_DIR" ] || { echo "MIRROR=1: no mirror folder $MIRROR_DIR" >&2; exit 1; }
+    for v in $(compgen -v MIRROR_ | grep -vx 'MIRROR_DIR\|MIRROR_HOSTS'); do
+        [ -d "$MIRROR_DIR/${!v}" ] || { echo "MIRROR=1: $v: no mirror $MIRROR_DIR/${!v}" >&2; exit 1; }
+    done
+    n=0
+    for h in $MIRROR_HOSTS; do
+        export "GIT_CONFIG_KEY_$n=url.$MIRROR_DIR/$h/.insteadOf" "GIT_CONFIG_VALUE_$n=https://$h/"
+        n=$((n + 1))
+    done
+    # submodules from local repositories (libplacebo's)
+    export "GIT_CONFIG_KEY_$n=protocol.file.allow" "GIT_CONFIG_VALUE_$n=always"
+    export GIT_CONFIG_COUNT=$((n + 1)) GIT_ALLOW_PROTOCOL=file
+    ASSET_BLOCK=";x-block-origin"
+fi
 
 stamp() { echo "$(date '+%F %T') $*" | tee -a "$TIMES"; }
 timed() {  # timed <label> <command...>
@@ -125,7 +148,18 @@ stage_fetch() {
         git clone -q --filter=blob:none "$VCPKG_URL" vcpkg
         git -C vcpkg -c advice.detachedHead=false checkout -q "$VCPKG_REF"
         git -C vcpkg tag osmac-pin
-        (cd vcpkg && ./bootstrap-vcpkg.sh -disableMetrics)
+        if [ "${MIRROR:-0}" = 1 ]; then
+            # The vcpkg tool from the mirror, checked against the hash vcpkg pins for it
+            # (bootstrap-vcpkg.sh would download it from GitHub's releases)
+            # shellcheck disable=SC1091
+            ( source vcpkg/scripts/vcpkg-tool-metadata.txt
+              f="$MIRROR_DIR/$MIRROR_FILES/vcpkg-macos-$VCPKG_TOOL_RELEASE_TAG"
+              [ "$(shasum -a 512 "$f" | cut -d' ' -f1)" = "$VCPKG_MACOS_SHA" ] ||
+                  { echo "MIRROR=1: $f missing or its hash differs" >&2; exit 1; }
+              cp "$f" vcpkg/vcpkg && chmod +x vcpkg/vcpkg )
+        else
+            (cd vcpkg && ./bootstrap-vcpkg.sh -disableMetrics)
+        fi
     fi
     # vcpkg overlay ports, with the work tree's absolute paths filled in
     rm -rf "$VCPKG_OVERLAY"; mkdir -p "$VCPKG_OVERLAY"
@@ -155,10 +189,22 @@ PY
 ASSETS="$WORK/build/vcpkg-assets"
 fetch_assets() {
     mkdir -p "$ASSETS"
+    # MIRROR=1: the whole asset cache of the mirror (every port's source archive; APFS
+    # clones), since vcpkg may not download (x-block-origin)
+    if [ "${MIRROR:-0}" = 1 ]; then
+        local a
+        for a in "$MIRROR_DIR/$MIRROR_VCPKG_ASSETS"/*; do
+            [ -f "$ASSETS/$(basename "$a")" ] || cp -c "$a" "$ASSETS/"
+        done
+    fi
     local sha name urls u tmp
     while read -r sha name urls; do
         case "$sha" in ''|\#*) continue ;; esac
         [ -f "$ASSETS/$sha" ] && continue
+        if [ "${MIRROR:-0}" = 1 ]; then
+            [ -f "$MIRROR_DIR/vcpkg-assets/$sha" ] || { echo "asset $name: not in $MIRROR_DIR/vcpkg-assets" >&2; exit 1; }
+            cp -c "$MIRROR_DIR/vcpkg-assets/$sha" "$ASSETS/$sha"; echo "  asset $name from the mirror"; continue
+        fi
         tmp="$ASSETS/.part-$name"
         for u in $urls; do
             if curl -fsSL --retry 2 --max-time 300 -o "$tmp" "$u" &&
@@ -278,7 +324,7 @@ stage_mpv() {
     mkdir -p "$B" "$PREFIX"
     export VCPKG_ROOT="$WORK/src/vcpkg" VCPKG_DISABLE_METRICS=1
     export VCPKG_DEFAULT_BINARY_CACHE="$WORK/build/vcpkg-bincache"
-    export X_VCPKG_ASSET_SOURCES="x-azurl,file://$ASSETS,,readwrite"
+    export X_VCPKG_ASSET_SOURCES="x-azurl,file://$ASSETS,,readwrite$ASSET_BLOCK"
     mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"  # this stage runs before stage_openspace makes it
     "$VCPKG_ROOT/vcpkg" install --triplet="$VCPKG_TRIPLET" --overlay-triplets="$REPO/triplets" \
         --x-manifest-root="$REPO/deps/mpv" --x-install-root="$DEPS" \
@@ -332,7 +378,7 @@ stage_openspace() {
     export VCPKG_DEFAULT_BINARY_CACHE="$WORK/build/vcpkg-bincache"
     # Downloads: the asset cache first, then the port's own URL. readwrite also keeps every
     # other download there, so a later rebuild needs no network for sources.
-    export X_VCPKG_ASSET_SOURCES="x-azurl,file://$ASSETS,,readwrite"
+    export X_VCPKG_ASSET_SOURCES="x-azurl,file://$ASSETS,,readwrite$ASSET_BLOCK"
     mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
     local OFF="CEFWEBGUI MOLECULE KAMELEON KAMELEONVOLUME SPOUT TOUCH OPENSOUNDCONTROL SOLARBROWSING ISWA MULTIRESVOLUME TELEMETRY FIELDLINES FIELDLINESSEQUENCE"
     local args=() m
@@ -358,6 +404,15 @@ stage_openspace() {
     # WebGui's Node.js from the asset cache (vcpkg-assets.txt), so no download at configure
     local node_sha; node_sha=$(awk '$2 ~ /^node-v.*-darwin-arm64.tar.gz$/ {print $1}' "$REPO/vcpkg-assets.txt")
     [ -n "$node_sha" ] && args+=("-DOPENSPACE_NODEJS_ARCHIVE=$ASSETS/$node_sha")
+    # MIRROR=1: CEF's binary distribution from the mirror, where OpenSpace's configure looks
+    # before it downloads one (modules/webbrowser/cmake/cef_support.cmake)
+    if [ "${MIRROR:-0}" = 1 ]; then
+        local cefdir="$BDIR/modules/webbrowser/ext/cef" f
+        mkdir -p "$cefdir"
+        for f in "$MIRROR_DIR/$MIRROR_FILES"/cef_binary_*; do
+            [ -f "$cefdir/$(basename "$f")" ] || cp -c "$f" "$cefdir/"
+        done
+    fi
     "$BREW/bin/cmake" -S "$SRC" -B "$BDIR" -G Ninja -DCMAKE_MAKE_PROGRAM="$BREW/bin/ninja" \
         -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
         -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \

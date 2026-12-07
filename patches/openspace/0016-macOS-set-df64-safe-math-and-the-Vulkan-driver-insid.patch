@@ -1,7 +1,7 @@
-From cb9a186ffe8ad30e711be442fce5731cf5f5a0bc Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Thu, 12 Nov 2026 10:56:40 -0500
-Subject: [PATCH 16/17] macOS: set df64, safe math and the Vulkan driver inside
+Subject: [PATCH 15/35] macOS: set df64, safe math and the Vulkan driver inside
  the program
 
 NO_GPU_DOUBLE=1, MESA_KK_SAFE_MATH=1 and EGL_PLATFORM=surfaceless become
@@ -16,7 +16,7 @@ VK_ICD_FILENAMES are cleared, so MoltenVK is never loaded.
  2 files changed, 37 insertions(+)
 
 diff --git a/apps/OpenSpace/CMakeLists.txt b/apps/OpenSpace/CMakeLists.txt
-index a100f902c..173e0b17b 100644
+index a100f902c6..173e0b17be 100644
 --- a/apps/OpenSpace/CMakeLists.txt
 +++ b/apps/OpenSpace/CMakeLists.txt
 @@ -51,6 +51,18 @@ target_compile_definitions(OpenSpace PRIVATE
@@ -39,7 +39,7 @@ index a100f902c..173e0b17b 100644
    target_compile_definitions(OpenSpace PRIVATE "OPENSPACE_BREAK_ON_FLOATING_POINT_EXCEPTION")
  endif ()
 diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
-index efa19b4c9..86479cb28 100644
+index 3eb0c31d49..ddaa292e47 100644
 --- a/apps/OpenSpace/main.cpp
 +++ b/apps/OpenSpace/main.cpp
 @@ -61,6 +61,7 @@
@@ -81,6 +81,3 @@ index efa19b4c9..86479cb28 100644
      std::setlocale(LC_ALL, "C");
  
  #ifdef WIN32
--- 
-2.54.0 (Apple Git-157)
-

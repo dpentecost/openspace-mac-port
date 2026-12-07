@@ -1,22 +1,27 @@
 # OpenSpace for macOS (unofficial port): licences and notices
 
+> **Correction to the copy inside the 0.7.0.337 app:** that copy gives Qt as 6.11.1, the Vulkan loader as 1.4.363 and Node.js as 22.15.0. The app ships **Qt 6.12.0, Vulkan loader 1.4.370 and Node.js 22.23.5**, as corrected below. The LGPL sources archive attached to the release holds Qt 6.12.0's sources.
+
 This app is an **unofficial macOS port** of OpenSpace (https://www.openspaceproject.com),
-upstream commit `034819b8c046c93c72e3eb5122e652dbf56c3e09`, port commit `bd1e933`. The full texts are in the
+upstream commit `51491084651bc831bb76040da6168263e56e99c9`, port release `v0.7.0.337` (port commit `2b7d73b`).
+The port's own patches, scripts and packaging are MIT-licensed (`LICENSES/openspace-mac-port/LICENSE`).
+The full texts are in the
 `LICENSES` folder beside this file, one folder per component.
 
 | Component | Version | Licence | Texts |
 |---|---|---|---|
-| OpenSpace | upstream `034819b8c0` + the port's patches | MIT (and its own third-party notices) | `openspace/` |
+| The macOS port's own patches, scripts and packaging | `v0.7.0.337` | MIT | `openspace-mac-port/` |
+| OpenSpace | upstream `5149108465` + the port's patches | MIT (and its own third-party notices) | `openspace/` |
 | hn-88's OpenSpace-compat (fp64 emulation) | `5db46ffa4b` | MIT (OpenSpace's licence header in the files it adds) | `openspace/` |
 | The libraries built into OpenSpace (vcpkg ports: GDAL, curl, OpenSSL, PROJ, …) | per port | per port | `openspace-vcpkg-ports/` |
 | GLFW | `92dcf4ce74` | zlib | `glfw/` |
-| SGCT | `3c46280480` | BSD-3-Clause | `sgct/` |
-| Mesa (KosmicKrisp, Zink, EGL) | `b9a4007c72` | MIT and others per file | `mesa/` |
-| Vulkan loader | 1.4.363 | Apache-2.0 | `vulkan-loader/` |
+| SGCT | `4355a3f3f7` | BSD-3-Clause | `sgct/` |
+| Mesa (KosmicKrisp, Zink, EGL) | `9931d345cf` | MIT and others per file | `mesa/` |
+| Vulkan loader | 1.4.370 | Apache-2.0 | `vulkan-loader/` |
 | Syphon | `f4761677a4` | BSD-2-Clause | `syphon/` |
 | Chromium Embedded Framework / Chromium | CEF 127.3.5, Chromium 127.0.6533.120 | BSD-3-Clause, plus Chromium's credits | `cef/` |
-| Qt (launcher only) | 6.11.1 | **LGPL-3.0** (dynamic frameworks) | `qt/`, `qt-libraries/` |
-| Node.js (web UI server) | 22.15.0 | MIT, plus its bundled dependencies | `nodejs/` |
+| Qt (launcher only) | 6.12.0 | **LGPL-3.0** (dynamic frameworks) | `qt/`, `qt-libraries/` |
+| Node.js (web UI server) | 22.23.5 | MIT, plus its bundled dependencies | `nodejs/` |
 | mpv (libmpv, video) | 0.42.0, built `-Dgpl=false` | **LGPL-2.1+** | `mpv/` |
 | libplacebo | 7.387.0 | **LGPL-2.1+** | `libplacebo/` |
 | FFmpeg (LGPL features only), libass, FreeType, FriBidi, HarfBuzz, … (inside libmpv) | per port | **LGPL-2.1+** and permissive | `mpv-libraries/` |
@@ -45,9 +50,9 @@ from the original providers. That data keeps its own terms:
   re-sign the app ad hoc so macOS runs it: `codesign --force --deep --sign - OpenSpace.app`.
 - **The exact sources:** the pinned commits (`pins.env`), the vcpkg port versions, and the
   port's own patches and build scripts are at **https://github.com/dpentecost/openspace-mac-port**,
-  in the release for this build (port commit `bd1e933`), with an archive of the exact
+  in the release tagged **`v0.7.0.337`** (port commit `2b7d73b`), with an archive of the exact
   sources of the LGPL libraries attached to that release.
-  Qt 6.11.1's source is also at https://download.qt.io/archive/qt/6.11/6.11.1/.
+  Qt 6.12.0's source is also at https://download.qt.io/archive/qt/6.12/6.12.0/.
 
 ## NDI
 

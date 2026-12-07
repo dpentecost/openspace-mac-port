@@ -1,7 +1,7 @@
-From a1c89ddcf70468ea1fcc37227d634dc3d367162c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 14:12:26 -0500
-Subject: [PATCH 08/15] spike 0017: no par_unseq on Apple
+Subject: [PATCH 07/35] spike 0017: no par_unseq on Apple
 
 ---
  modules/space/rendering/renderableorbitalkepler.cpp | 4 ++++
@@ -9,7 +9,7 @@ Subject: [PATCH 08/15] spike 0017: no par_unseq on Apple
  2 files changed, 8 insertions(+)
 
 diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
-index 93b32986b..977582d2d 100644
+index 93b32986b5..977582d2d6 100644
 --- a/modules/space/rendering/renderableorbitalkepler.cpp
 +++ b/modules/space/rendering/renderableorbitalkepler.cpp
 @@ -576,7 +576,9 @@ void RenderableOrbitalKepler::update(const UpdateData& data) {
@@ -33,7 +33,7 @@ index 93b32986b..977582d2d 100644
          orbitIdHolder.end(),
          [&](int index) {
 diff --git a/src/scene/scene_lua.inl b/src/scene/scene_lua.inl
-index b6f25f487..bd3947756 100644
+index b6f25f4875..bd3947756a 100644
 --- a/src/scene/scene_lua.inl
 +++ b/src/scene/scene_lua.inl
 @@ -304,7 +304,9 @@ namespace {
@@ -56,6 +56,3 @@ index b6f25f487..bd3947756 100644
              propertyOwners.cbegin(),
              propertyOwners.cend(),
              [&](PropertyOwner* propOwner) {
--- 
-2.54.0 (Apple Git-157)
-

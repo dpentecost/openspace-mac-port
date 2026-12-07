@@ -1,8 +1,8 @@
-From 8634257b7ffce12e64ee181fd6c950ad745f80d6 Mon Sep 17 00:00:00 2001
+From 43ca5e8e0a516bf01c685a6d05a83b3b4b451baf Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Wed, 2 Dec 2026 10:34:11 -0500
-Subject: [PATCH] kosmickrisp: say whether a buffer is sparse instead of asking
- Metal
+Subject: [PATCH 2/2] kosmickrisp: say whether a buffer is sparse instead of
+ asking Metal
 
 mtl_new_texture_with_descriptor_linear asked the buffer for sparseBufferTier,
 guarded by respondsToSelector:. On an M2 with macOS 26.6.2 the selector is
@@ -88,7 +88,7 @@ index ee98a5c..5a990f3 100644
     return NULL;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index 8e4fcf1..eea3e9e 100644
+index d6c5c70..36d3f6b 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -125,7 +125,8 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
@@ -102,10 +102,10 @@ index 8e4fcf1..eea3e9e 100644
        vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
        return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index d3beacf..497dc1b 100644
+index d685c68..5c60bfa 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -1139,8 +1139,9 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
+@@ -1146,8 +1146,9 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
  
     /* Linear textures in Metal need to be allocated through a buffer... */
     if (plane->layout.linear)

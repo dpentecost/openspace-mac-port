@@ -16,7 +16,11 @@ mkdir -p "$T"
 ditto -c -k --keepParent "$STAGE" "$T/OpenSpace-adhoc.zip"
 cp "$REPO/packaging/startcount.sh" "$T/"
 VER=$(plutil -extract CFBundleVersion raw "$SRCD/OpenSpace.app/Contents/Info.plist")
-sed -e "s|@BID@|$BID|g" -e "s|@VER@|$VER|g" -e "s|@COMMIT@|$COMMIT|g" "$REPO/packaging/AIR-TEST.md" > "$T/AIR-TEST.md"
+# The sheet names the SSD as /Volumes/<SSD>/ (so the repository and its public copy carry no
+# volume name); the copy for the tester gets the real one, from <dest>
+case "$DEST" in /Volumes/*/*) VOL=${DEST#/Volumes/}; VOL=${VOL%%/*} ;; *) VOL='<SSD>' ;; esac
+sed -e "s|@BID@|$BID|g" -e "s|@VER@|$VER|g" -e "s|@COMMIT@|$COMMIT|g" -e "s|/Volumes/<SSD>/|/Volumes/$VOL/|g" \
+  "$REPO/packaging/AIR-TEST.md" > "$T/AIR-TEST.md"
 ( cd "$T" && find . -type f ! -name SHA256SUMS ! -name .DS_Store -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS )
 "$REPO/packaging/check-no-secrets.sh" "$T"
 echo "air test folder: $T ($(du -sh "$T" | cut -f1))"

@@ -1,7 +1,7 @@
-From da5b6bcc01760cb74c3a96195d9e8810f4757afb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 17:38:33 -0500
-Subject: [PATCH 33/33] macOS: optional frame timing log for measured runs
+Subject: [PATCH 30/35] macOS: optional frame timing log for measured runs
  (OSMAC_FRAME_LOG)
 
 OSMAC_FRAME_LOG=<file>: per frame, the frame interval ("F,<unix s>,<ms>", swap to swap)
@@ -21,7 +21,7 @@ Upstream would:
  1 file changed, 126 insertions(+)
 
 diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
-index aed00f4..1d1c021 100644
+index 7701bfc620..237381b7cd 100644
 --- a/apps/OpenSpace/main.cpp
 +++ b/apps/OpenSpace/main.cpp
 @@ -62,7 +62,9 @@
@@ -175,6 +175,3 @@ index aed00f4..1d1c021 100644
  
      LTRACE("main::mainPostDrawFunc(end)");
  }
--- 
-2.54.0 (Apple Git-157)
-

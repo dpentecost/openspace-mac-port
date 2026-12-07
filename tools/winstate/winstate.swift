@@ -55,6 +55,12 @@ for _ in 0..<secs {
                   let ob = o[kCGWindowBounds as String] as? [String: Any] else { continue }
             let orr = CGRect(x: ob["X"] as? Double ?? 0, y: ob["Y"] as? Double ?? 0,
                              width: ob["Width"] as? Double ?? 0, height: ob["Height"] as? Double ?? 0)
+            // P7 step 5: on macOS 27.0 Notification Center keeps an empty, see-through window
+            // over the whole of a display (layer 21, named "Notification Center"); it does not
+            // slow OpenSpace (frame times and shots as P6's), so it is not cover. Its banners
+            // and every other window still count.
+            if owner == "Notification Center", layer == 21,
+               NSScreen.screens.contains(where: { topLeft($0.frame) == orr }) { continue }
             let i = r.intersection(orr)
             if !i.isNull && i.width * i.height > 0 { above += 1; covered = max(covered, i.width * i.height / (r.width * r.height)) }
         }

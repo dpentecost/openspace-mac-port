@@ -1,0 +1,35 @@
+SGCT: a window that moves to a screen with another backing scale gets FBOs of its new pixel
+size (OpenSpace Mac port, P7 step 2).
+
+Why: moving a window between a 2x and a 1x screen changes its framebuffer size but not its
+size in screen coordinates. GLFW calls only the framebuffer-size callback, so
+Window::updateResolutions took the new _framebufferRes without setting _windowResChanged, and
+Window::update did not resize the FBOs: the new viewport drew into a corner of the old FBO (a
+small picture in one quarter of the window, over the stale frame) until the window was next
+resized (Dave, 4 Dec, 2x Display to 1x LG). This is the spec's P13 item "SGCT does not follow
+a backing-scale change", pulled into P7 as the kickoff's step 2.4 asks.
+
+What changes: a framebuffer size that differs from the current one marks the window as
+resized, as a window-size change does. Windows with a fixed rendering resolution never get a
+pending framebuffer size (setFramebufferResolution ignores it), so they are unchanged.
+
+Upstream would: the same, in updateResolutions.
+
+diff --git a/src/window.cpp b/src/window.cpp
+index 79875a22..89c38d8e 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -1341,6 +1341,13 @@ void Window::updateResolutions() {
+     }
+ 
+     if (_pendingFramebufferRes) {
++        if (*_pendingFramebufferRes != _framebufferRes) {
++            // A window moved to a screen with another backing scale changes its pixel
++            // size but not its size in screen coordinates, so the window-size branch above
++            // does not run. Without this the FBOs kept the old pixel size and the new,
++            // smaller or larger viewport drew into a corner of them until the next resize
++            _windowResChanged = true;
++        }
+         _framebufferRes = *_pendingFramebufferRes;
+ 
+         Log::Debug(std::format(

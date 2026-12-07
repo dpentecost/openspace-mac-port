@@ -1,7 +1,7 @@
-From 4ed69914b977a2e215444001638d67d3e49e6c8f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 23:39:02 -0500
-Subject: [PATCH] WebBrowser: retry a first load that is dropped or stuck
+Subject: [PATCH 24/35] WebBrowser: retry a first load that is dropped or stuck
 
 On macOS (CEF 127, Chrome runtime) the sky browser's first load of the AAS WWT page
 stayed pending for good: IsLoading() true, no URL committed, the page about:blank. The
@@ -15,7 +15,7 @@ blank page or has had no URL committed for 10 s, at most five times.
  3 files changed, 44 insertions(+)
 
 diff --git a/modules/webbrowser/include/browserinstance.h b/modules/webbrowser/include/browserinstance.h
-index e095022..b9e29b0 100644
+index e09502242f..b9e29b0b9b 100644
 --- a/modules/webbrowser/include/browserinstance.h
 +++ b/modules/webbrowser/include/browserinstance.h
 @@ -26,6 +26,7 @@
@@ -54,7 +54,7 @@ index e095022..b9e29b0 100644
  
  } // namespace openspace
 diff --git a/modules/webbrowser/src/browserinstance.cpp b/modules/webbrowser/src/browserinstance.cpp
-index 580c812..8ec6cca 100644
+index 580c812d8b..8ec6ccab5d 100644
 --- a/modules/webbrowser/src/browserinstance.cpp
 +++ b/modules/webbrowser/src/browserinstance.cpp
 @@ -35,6 +35,7 @@
@@ -108,7 +108,7 @@ index 580c812..8ec6cca 100644
      if (!std::filesystem::is_regular_file(path)) {
          LDEBUG(std::format("Could not find path '{}', verify that it is correct", path));
 diff --git a/modules/webbrowser/src/screenspacebrowser.cpp b/modules/webbrowser/src/screenspacebrowser.cpp
-index 967a5de..a3b702a 100644
+index 967a5de49b..a3b702af2b 100644
 --- a/modules/webbrowser/src/screenspacebrowser.cpp
 +++ b/modules/webbrowser/src/screenspacebrowser.cpp
 @@ -213,6 +213,7 @@ void ScreenSpaceBrowser::update() {
@@ -119,6 +119,3 @@ index 967a5de..a3b702a 100644
  
      if (_isDimensionsDirty) {
          _browserInstance->reshape(_dimensions.value());
--- 
-2.54.0 (Apple Git-157)
-

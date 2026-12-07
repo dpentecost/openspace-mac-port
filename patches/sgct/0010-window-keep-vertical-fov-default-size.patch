@@ -1,0 +1,368 @@
+SGCT window rules for the OpenSpace Mac port (P7 step 2): a resizable desktop window with one
+planar viewport over all of it keeps its vertical field of view, with the horizontal field of
+view fitted to the window's aspect ratio at creation and after every resize; a window without
+a size opens at 80% of its monitor's work area, at that area's shape; a windowed window
+without a position is centred on its monitor, or on the main display if that monitor is not
+attached.
+
+Why: Window::updateResolutions scaled the view plane by newRatio / oldRatio
+(BaseViewport::updateFovToMatchAspectRatio). That keeps whatever mismatch there was between
+the configured hfov and the window's first size, so a window opened at another shape than its
+hfov was chosen for (a different size in the configuration, or macOS resizing it at creation)
+stayed stretched through every resize and full screen (P7 step 1: 0.744 measured).
+
+What changes:
+- BaseViewport::fitFovToAspectRatio(ratio): for a view plane symmetric about the view
+  direction, half width = half height * ratio (tan(h/2) = tan(v/2) * w/h); asymmetric
+  planes are left alone and report false.
+- Window::keepsVerticalFieldOfView(): resizable, not a full-screen configuration, no fixed
+  rendering resolution, not letterboxed, one viewport at (0,0) size (1,1), no non-linear
+  projection. Such windows are fitted at creation and after each resize (once per change, so
+  a field of view set from outside holds until the next resize); every other window keeps
+  the relative update as before.
+- bakeSize (a window without a size): 80% of the monitor's work area at its aspect ratio,
+  instead of 2/3 of the monitor's width at 16:9.
+- A windowed window without a position (with or without a size) is centred in the work area
+  of its monitor ("monitor", the main display by default); when that monitor is not
+  attached, on the main display. So a dome preview set to monitor 1 opens on a second
+  screen when there is one and on the main display when there is not. After creation, its
+  size is clamped to the work area, title bar included (a letterboxed window keeps its
+  shape), and the whole frame is centred for that size; otherwise macOS shrinks a window
+  that does not fit, keeping its left edge (P7b: 252 points left, 468 right on a single
+  1504 x 846 screen). Before, macOS placed such a window on whichever screen was active.
+- sgct.schema.json: the window's size is optional (as upstream did in 3560aa15).
+
+Upstream would: make the fit the default for single planar viewports, or a window option,
+and decide the default window size; the schema change is already upstream.
+
+diff --git a/include/sgct/baseviewport.h b/include/sgct/baseviewport.h
+index d3713778..c7ba6aa9 100644
+--- a/include/sgct/baseviewport.h
++++ b/include/sgct/baseviewport.h
+@@ -44,6 +44,10 @@ public:
+     void setViewPlaneCoordsUsingFOVs(float up, float down, float left, float right,
+         glm::quat rot, float dist = 10.f);
+     void updateFovToMatchAspectRatio(float oldRatio, float newRatio);
++    /// Sets the horizontal extent of a view plane that is symmetric about the view
++    /// direction so that its aspect ratio is `ratio` (width / height), keeping its
++    /// vertical field of view. Returns false, changing nothing, for an asymmetric plane
++    bool fitFovToAspectRatio(float ratio);
+ 
+     void setEnabled(bool state);
+     bool isEnabled() const;
+diff --git a/include/sgct/window.h b/include/sgct/window.h
+index 4ae38486..45e03300 100644
+--- a/include/sgct/window.h
++++ b/include/sgct/window.h
+@@ -402,6 +402,13 @@ private:
+     bool _shouldAutoiconify;
+     bool _isFloating;
+     bool _letterbox;
++    /// The configuration gave no size: the window opens at 80% of its monitor's work
++    /// area, at the work area's aspect ratio, centred in it
++    bool _sizeFromScreen;
++    /// The horizontal field of view is to be fitted to the window's aspect ratio (at
++    /// creation and after a resize), see keepsVerticalFieldOfView
++    bool _fitFovPending = true;
++    bool keepsVerticalFieldOfView() const;
+     /// Last drawn rectangle in the window (x, y, w, h) and window pixel size, for logging
+     glm::ivec4 _letterboxRect = glm::ivec4(-1);
+     glm::ivec2 _letterboxWin = glm::ivec2(-1);
+diff --git a/sgct.schema.json b/sgct.schema.json
+index 9bb67a2d..5ccb1e61 100644
+--- a/sgct.schema.json
++++ b/sgct.schema.json
+@@ -521,7 +521,6 @@
+           "minimum": 1
+         }
+       },
+-      "required": ["size"],
+       "additionalProperties": false
+     },
+ 
+diff --git a/src/baseviewport.cpp b/src/baseviewport.cpp
+index f2d3560f..9db6f75f 100644
+--- a/src/baseviewport.cpp
++++ b/src/baseviewport.cpp
+@@ -194,6 +194,36 @@ void BaseViewport::updateFovToMatchAspectRatio(float oldRatio, float newRatio) {
+     );
+ }
+ 
++bool BaseViewport::fitFovToAspectRatio(float ratio) {
++    // Symmetric: left = -right and down = -up on the unrotated view plane (a planar
++    // projection given as hfov and vfov). Off-axis planes, such as the walls of a
++    // projection setup, keep the relative update above
++    const float halfW = 0.5f * (_viewPlane.upperRight.x - _viewPlane.upperLeft.x);
++    const float halfH = 0.5f * (_viewPlane.upperLeft.y - _viewPlane.lowerLeft.y);
++    const float centerX = 0.5f * (_viewPlane.upperRight.x + _viewPlane.upperLeft.x);
++    const float centerY = 0.5f * (_viewPlane.upperLeft.y + _viewPlane.lowerLeft.y);
++    constexpr float Epsilon = 1e-4f;
++    if (halfW <= 0.f || halfH <= 0.f || ratio <= 0.f ||
++        std::abs(centerX) > Epsilon * halfW || std::abs(centerY) > Epsilon * halfH)
++    {
++        return false;
++    }
++
++    // tan(hfov / 2) = tan(vfov / 2) * ratio, and the plane's half width is the tangent
++    // times its distance, so the half width is the half height times the ratio
++    const float newHalfW = halfH * ratio;
++    _viewPlane.lowerLeft.x = -newHalfW;
++    _viewPlane.upperLeft.x = -newHalfW;
++    _viewPlane.upperRight.x = newHalfW;
++
++    _projPlane.setCoordinates(
++        _rotation * _viewPlane.lowerLeft,
++        _rotation * _viewPlane.upperLeft,
++        _rotation * _viewPlane.upperRight
++    );
++    return true;
++}
++
+ void BaseViewport::setEnabled(bool state) {
+     _isEnabled = state;
+ }
+diff --git a/src/window.cpp b/src/window.cpp
+index 88ccb2fa..79875a22 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -172,17 +172,27 @@ namespace {
+             return *size;
+         }
+ 
+-        constexpr float ScaleFactor = 2.f / 3.f;
+-        constexpr float AspectRatio = 1920.f / 1080.f;
++        // 80% of the monitor's work area (without the menu bar and the Dock), at the work
++        // area's aspect ratio, so the window suits whichever screen it opens on
++        constexpr float ScaleFactor = 0.8f;
+ 
+         int count;
+         GLFWmonitor** monitors = glfwGetMonitors(&count);
+         monitorIndex = std::clamp(monitorIndex, 0, count - 1);
+ 
+-        const GLFWvidmode* mode = glfwGetVideoMode(monitors[monitorIndex]);
++        int x = 0;
++        int y = 0;
++        int w = 0;
++        int h = 0;
++        glfwGetMonitorWorkarea(monitors[monitorIndex], &x, &y, &w, &h);
++        if (w <= 0 || h <= 0) {
++            const GLFWvidmode* mode = glfwGetVideoMode(monitors[monitorIndex]);
++            w = mode->width;
++            h = mode->height;
++        }
+         return glm::ivec2(
+-            static_cast<int>(mode->width * ScaleFactor),
+-            static_cast<int>((mode->width / AspectRatio) * ScaleFactor)
++            static_cast<int>(std::lround(w * ScaleFactor)),
++            static_cast<int>(std::lround(h * ScaleFactor))
+         );
+     }
+ 
+@@ -547,6 +557,7 @@ Window::Window(const config::Window& window)
+     , _shouldAutoiconify(window.shouldAutoiconify.value_or(false))
+     , _isFloating(window.isFloating.value_or(false))
+     , _letterbox(window.letterbox.value_or(false))
++    , _sizeFromScreen(!window.size.has_value())
+     , _shouldRenderWhileHidden(window.alwaysRender.value_or(false))
+     , _nAASamples(window.msaa.value_or(1))
+     , _useFXAA(window.useFxaa.value_or(false))
+@@ -862,10 +873,50 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
+     // afterwards (glfwSetWindowPos below), macOS shrinks a window that is larger than the
+     // main display to fit it, and it keeps that size on the other display
+     const glm::ivec2 requestedSize = _windowSize;
++    std::optional<glm::ivec2> centredPos;
++    // The work area (x, y, w, h) the window is centred in; after creation the window's
++    // size is clamped to it and the frame centred again (below)
++    glm::ivec4 centreArea = glm::ivec4(0);
+     if (!_isFullScreen && _windowPos) {
+         glfwWindowHint(GLFW_POSITION_X, _windowPos->x);
+         glfwWindowHint(GLFW_POSITION_Y, _windowPos->y);
+     }
++    else if (!_isFullScreen) {
++        // No position: centred in the work area of the window's monitor ("monitor" in the
++        // configuration; the main display when it is not given or not attached). A window
++        // larger than that area starts at the area's top-left corner and macOS fits it in
++        int count = 0;
++        GLFWmonitor** monitors = glfwGetMonitors(&count);
++        if (count > 0) {
++            const int i = std::clamp(static_cast<int>(_monitorIndex), 0, count - 1);
++            if (i != static_cast<int>(_monitorIndex)) {
++                Log::Info(std::format(
++                    "Window {}: monitor {} is not attached ({} attached); opening on "
++                    "monitor {}", _id, _monitorIndex, count, i
++                ));
++            }
++            GLFWmonitor* m = monitors[i];
++            int x = 0;
++            int y = 0;
++            int w = 0;
++            int h = 0;
++            glfwGetMonitorWorkarea(m, &x, &y, &w, &h);
++            if (w > 0 && h > 0) {
++                const int px = x + std::max(0, (w - _windowSize.x) / 2);
++                const int py = y + std::max(0, (h - _windowSize.y) / 2);
++                glfwWindowHint(GLFW_POSITION_X, px);
++                glfwWindowHint(GLFW_POSITION_Y, py);
++                centredPos = glm::ivec2(px, py);
++                centreArea = glm::ivec4(x, y, w, h);
++                Log::Info(std::format(
++                    "Window {}: no position; {}x{} centred on monitor {} of {} ('{}', work "
++                    "area {},{} {}x{}) at {},{}",
++                    _id, _windowSize.x, _windowSize.y, i, count, glfwGetMonitorName(m),
++                    x, y, w, h, px, py
++                ));
++            }
++        }
++    }
+ 
+     {
+         ZoneScopedN("glfwCreateWindow");
+@@ -932,6 +983,10 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
+         if (_windowPos) {
+             glfwSetWindowPos(_windowHandle, _windowPos->x, _windowPos->y);
+         }
++        else if (centredPos) {
++            // As for a configured position: macOS puts a new window on the main display
++            glfwSetWindowPos(_windowHandle, centredPos->x, centredPos->y);
++        }
+         if (_letterbox) {
+             // Keep the window at the framebuffer's aspect ratio when it is resized
+             glfwSetWindowAspectRatio(_windowHandle, _framebufferRes.x, _framebufferRes.y);
+@@ -965,12 +1020,62 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
+             }
+         );
+ 
+-        if (_windowPos) {
++        if (_windowPos || centredPos) {
+             // macOS may still clamp the size at creation to the main display. Now that
+             // the window is on its own display and the callbacks are in place, ask for
+             // the configured size again, then record the sizes the window really has:
+             // a resize made before the first event poll does not reach the callbacks
+-            glfwSetWindowSize(_windowHandle, requestedSize.x, requestedSize.y);
++            glm::ivec2 size = requestedSize;
++            std::optional<glm::ivec2> fittedPos;
++            if (centredPos) {
++                // Centred: clamp the size to the work area first, frame (title bar)
++                // included, so that the centre is computed for the size macOS allows.
++                // Otherwise macOS shrinks a window that does not fit, keeping its left
++                // edge, and it is no longer centred (the dome preview on a single
++                // 1504 x 846 screen: 252 points left, 468 right). A letterboxed window
++                // keeps its shape, so both sides shrink by the same factor
++                int fl = 0;
++                int ft = 0;
++                int fr = 0;
++                int fb = 0;
++                glfwGetWindowFrameSize(_windowHandle, &fl, &ft, &fr, &fb);
++                const glm::ivec2 room = glm::max(
++                    glm::ivec2(centreArea.z - fl - fr, centreArea.w - ft - fb),
++                    glm::ivec2(1)
++                );
++                if (size.x > room.x || size.y > room.y) {
++                    if (_letterbox) {
++                        const float s = std::min(
++                            static_cast<float>(room.x) / static_cast<float>(size.x),
++                            static_cast<float>(room.y) / static_cast<float>(size.y)
++                        );
++                        size = glm::max(
++                            glm::ivec2(
++                                static_cast<int>(std::floor(size.x * s)),
++                                static_cast<int>(std::floor(size.y * s))
++                            ),
++                            glm::ivec2(1)
++                        );
++                    }
++                    else {
++                        size = glm::min(size, room);
++                    }
++                }
++                const glm::ivec2 pos = glm::ivec2(centreArea.x + fl, centreArea.y + ft) +
++                    glm::max((room - size) / 2, glm::ivec2(0));
++                fittedPos = pos;
++                Log::Info(std::format(
++                    "Window {}: {}x{} fitted to the work area ({}x{} with the frame "
++                    "{},{},{},{}): {}x{} at {},{}",
++                    _id, requestedSize.x, requestedSize.y, centreArea.z, centreArea.w,
++                    fl, ft, fr, fb, size.x, size.y, pos.x, pos.y
++                ));
++            }
++            glfwSetWindowSize(_windowHandle, size.x, size.y);
++            if (fittedPos) {
++                // After the size, so that macOS does not move a window still too large
++                glfwSetWindowPos(_windowHandle, fittedPos->x, fittedPos->y);
++            }
+             int w = 0;
+             int h = 0;
+             glfwGetWindowSize(_windowHandle, &w, &h);
+@@ -1210,13 +1315,19 @@ void Window::updateResolutions() {
+         float ratio =
+             static_cast<float>(_windowSize.x) / static_cast<float>(_windowSize.y);
+ 
+-        // Set field of view of each of this window's viewports to match new aspect ratio,
+-        // adjusting only the horizontal (x) values
+-        for (const std::unique_ptr<Viewport>& vp : _viewports) {
+-            vp->updateFovToMatchAspectRatio(_aspectRatio, ratio);
+-            Log::Debug(std::format(
+-                "Update aspect ratio in viewport ({} -> {})", _aspectRatio, ratio
+-            ));
++        if (keepsVerticalFieldOfView()) {
++            // Fitted from the vertical field of view below, not scaled from the old ratio
++            _fitFovPending = true;
++        }
++        else {
++            // Set field of view of each of this window's viewports to match new aspect
++            // ratio, adjusting only the horizontal (x) values
++            for (const std::unique_ptr<Viewport>& vp : _viewports) {
++                vp->updateFovToMatchAspectRatio(_aspectRatio, ratio);
++                Log::Debug(std::format(
++                    "Update aspect ratio in viewport ({} -> {})", _aspectRatio, ratio
++                ));
++            }
+         }
+         _aspectRatio = ratio;
+ 
+@@ -1252,6 +1363,45 @@ void Window::updateResolutions() {
+     glfwGetFramebufferSize(_windowHandle, &pixels.x, &pixels.y);
+     _scale = glm::vec2(glm::max(pixels, glm::ivec2(1))) /
+         glm::vec2(glm::max(_windowSize, glm::ivec2(1)));
++
++    // A window that keeps its vertical field of view: the horizontal one follows from it
++    // and the window's own aspect ratio, at creation and after every resize. Scaling by
++    // the change of the ratio (above) keeps any mismatch between the configured fields of
++    // view and the window's first size for good: a window opened at another shape than
++    // its hfov was chosen for stays stretched. Only once per change, so that a field of
++    // view set from outside (OpenSpace's HorizFieldOfView) holds until the next resize
++    if (_fitFovPending) {
++        _fitFovPending = false;
++        if (keepsVerticalFieldOfView()) {
++            const glm::vec2 px = glm::vec2(glm::max(pixels, glm::ivec2(1)));
++            const float ratio = px.x / px.y;
++            if (_viewports.front()->fitFovToAspectRatio(ratio)) {
++                _aspectRatio = ratio;
++                // Lets the application read the new field of view (isWindowResized)
++                _windowResChanged = true;
++                Log::Debug(std::format(
++                    "Window {}: horizontal field of view fitted to {}x{} px: {} degrees",
++                    _id, pixels.x, pixels.y,
++                    _viewports.front()->horizontalFieldOfViewDegrees()
++                ));
++            }
++        }
++    }
++}
++
++bool Window::keepsVerticalFieldOfView() const {
++    // A resizable desktop window with one planar viewport over all of it. Not: a
++    // full-screen configuration, a fixed rendering resolution or a letterboxed window
++    // (their image keeps its own shape), several viewports, a non-linear projection
++    if (!_isResizable || _isFullScreen || _useFixResolution || _letterbox) {
++        return false;
++    }
++    if (_viewports.size() != 1) {
++        return false;
++    }
++    const Viewport& vp = *_viewports.front();
++    return !vp.nonLinearProjection() && !vp.hasSubViewports() &&
++        vp.position() == glm::vec2(0.f, 0.f) && vp.size() == glm::vec2(1.f, 1.f);
+ }
+ 
+ void Window::update() {

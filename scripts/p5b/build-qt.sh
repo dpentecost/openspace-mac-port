@@ -12,6 +12,9 @@ export MACOSX_DEPLOYMENT_TARGET=$MACOS_FLOOR
 export VCPKG_ROOT="$WORK/src/vcpkg" VCPKG_DISABLE_METRICS=1
 export VCPKG_DEFAULT_BINARY_CACHE="$WORK/build/vcpkg-bincache"
 export X_VCPKG_ASSET_SOURCES="x-azurl,file://$WORK/build/vcpkg-assets,,readwrite"
+# MIRROR=1 (as build-all.sh, P7 step 3): Qt's sources from the mirror's asset cache, never the network
+[ "${MIRROR:-0}" = 1 ] && export X_VCPKG_ASSET_SOURCES="x-azurl,file://$MIRROR_DIR/vcpkg-assets,,read;x-block-origin"
+mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"  # a fresh tree (clean-build.sh) has none yet
 OUT="$WORK/build/qt"; LOG="$WORK/logs/p5b-qt"; mkdir -p "$LOG"
 t0=$(date +%s)
 "$VCPKG_ROOT/vcpkg" install --triplet=arm64-osx-dynamic --host-triplet=arm64-osx \

@@ -1,10 +1,11 @@
 SGCT hand-off for the OpenSpace Mac port (P3a): one fenced readback ring feeding NDI and
 a new Syphon output; NDI and Syphon on macOS as opt-in build options. See P3a-RULING-readback.md.
 
-diff -ruN a/CMakeLists.txt b/CMakeLists.txt
---- a/CMakeLists.txt	2026-11-16 21:30:10
-+++ b/CMakeLists.txt	2026-11-16 21:30:10
-@@ -59,6 +59,16 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b9de4a83..7ab94628 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,6 +59,16 @@ if (UNIX)
    option(SGCT_ENABLE_STATIC_ANALYZER "Enable Static analyzer" OFF)
  endif ()
  
@@ -21,10 +22,11 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
  # Redirecting the output would leak into a surrounding project that vendors SGCT
  if (PROJECT_IS_TOP_LEVEL)
    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
-diff -ruN a/ext/CMakeLists.txt b/ext/CMakeLists.txt
---- a/ext/CMakeLists.txt	2026-11-16 21:30:10
-+++ b/ext/CMakeLists.txt	2026-11-16 21:30:10
-@@ -10,6 +10,6 @@
+diff --git a/ext/CMakeLists.txt b/ext/CMakeLists.txt
+index 67dc239b..f9242330 100644
+--- a/ext/CMakeLists.txt
++++ b/ext/CMakeLists.txt
+@@ -10,6 +10,6 @@ if (WIN32 AND SGCT_SCALABLE_SUPPORT)
    add_subdirectory(scalable SYSTEM)
  endif ()
  
@@ -32,9 +34,10 @@ diff -ruN a/ext/CMakeLists.txt b/ext/CMakeLists.txt
 +if ((WIN32 OR APPLE) AND SGCT_NDI_SUPPORT)
    add_subdirectory(ndi SYSTEM)
  endif ()
-diff -ruN a/ext/ndi/CMakeLists.txt b/ext/ndi/CMakeLists.txt
---- a/ext/ndi/CMakeLists.txt	2026-11-16 21:30:10
-+++ b/ext/ndi/CMakeLists.txt	2026-11-16 21:30:10
+diff --git a/ext/ndi/CMakeLists.txt b/ext/ndi/CMakeLists.txt
+index 38768436..6be47478 100644
+--- a/ext/ndi/CMakeLists.txt
++++ b/ext/ndi/CMakeLists.txt
 @@ -12,6 +12,18 @@
  
  add_library(ndi SHARED IMPORTED GLOBAL)
@@ -54,10 +57,11 @@ diff -ruN a/ext/ndi/CMakeLists.txt b/ext/ndi/CMakeLists.txt
  target_include_directories(ndi SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
  set_target_properties(ndi PROPERTIES IMPORTED_IMPLIB ${CMAKE_CURRENT_SOURCE_DIR}/lib/Processing.NDI.Lib.x64.lib)
  set_target_properties(ndi PROPERTIES IMPORTED_IMPLIB_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/lib/Processing.NDI.Lib.x64.lib)
-diff -ruN a/include/sgct/config.h b/include/sgct/config.h
---- a/include/sgct/config.h	2026-11-16 21:30:11
-+++ b/include/sgct/config.h	2026-11-16 21:30:11
-@@ -361,6 +361,13 @@
+diff --git a/include/sgct/config.h b/include/sgct/config.h
+index 5600c409..a0e4f908 100644
+--- a/include/sgct/config.h
++++ b/include/sgct/config.h
+@@ -333,6 +333,13 @@ struct SGCT_EXPORT Window {
          bool operator==(const NDI&) const noexcept = default;
      };
  
@@ -71,7 +75,7 @@ diff -ruN a/include/sgct/config.h b/include/sgct/config.h
      struct Scalable {
          std::filesystem::path mesh;
          std::optional<int> orthographicQuality;
-@@ -405,6 +412,7 @@
+@@ -377,6 +384,7 @@ struct SGCT_EXPORT Window {
      std::optional<StereoMode> stereo;
      std::optional<Spout> spout;
      std::optional<NDI> ndi;
@@ -79,9 +83,10 @@ diff -ruN a/include/sgct/config.h b/include/sgct/config.h
      std::optional<Scalable> scalable;
      std::optional<OpenXR> openxr;
  
-diff -ruN a/include/sgct/window.h b/include/sgct/window.h
---- a/include/sgct/window.h	2026-11-16 21:30:11
-+++ b/include/sgct/window.h	2026-11-16 21:30:11
+diff --git a/include/sgct/window.h b/include/sgct/window.h
+index 8525619f..8dd09893 100644
+--- a/include/sgct/window.h
++++ b/include/sgct/window.h
 @@ -27,13 +27,8 @@
  #include <string_view>
  #include <vector>
@@ -97,7 +102,7 @@ diff -ruN a/include/sgct/window.h b/include/sgct/window.h
  
  #ifdef SGCT_HAS_SPOUT
  struct SPOUTLIBRARY;
-@@ -303,6 +298,35 @@
+@@ -303,6 +298,35 @@ public:
      // @TODO: Remove this
      unsigned int frameBufferTextureEye(Eye eye) const;
  
@@ -133,7 +138,7 @@ diff -ruN a/include/sgct/window.h b/include/sgct/window.h
  private:
      enum class TextureType { Color, Depth, Normal, Position };
  
-@@ -409,16 +433,18 @@
+@@ -414,16 +438,18 @@ private:
      } _spout;
  #endif // SGCT_HAS_SPOUT
  
@@ -162,9 +167,10 @@ diff -ruN a/include/sgct/window.h b/include/sgct/window.h
  
      const unsigned int _internalColorFormat;
  
-diff -ruN a/sgct.schema.json b/sgct.schema.json
---- a/sgct.schema.json	2026-11-16 21:30:11
-+++ b/sgct.schema.json	2026-11-16 21:30:11
+diff --git a/sgct.schema.json b/sgct.schema.json
+index 3cc9650c..9cdcab40 100644
+--- a/sgct.schema.json
++++ b/sgct.schema.json
 @@ -171,6 +171,19 @@
        "additionalProperties": false
      },
@@ -193,10 +199,11 @@ diff -ruN a/sgct.schema.json b/sgct.schema.json
          "openxr": {
            "type": "object",
            "properties": {
-diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
---- a/src/CMakeLists.txt	2026-11-16 21:30:11
-+++ b/src/CMakeLists.txt	2026-11-16 21:30:11
-@@ -229,6 +229,24 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 9899bea1..7adb8e19 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -229,6 +229,24 @@ target_compile_definitions(sgct
      $<$<BOOL:${WIN32}>:SGCT_HAS_OPENXR_VULKAN_FALLBACK>
  )
  
@@ -221,7 +228,7 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  if (WIN32)
    target_link_libraries(sgct PRIVATE ws2_32)
  elseif (APPLE) # OpenSpace Mac spike: no X11; GLFW brings its own frameworks
-@@ -249,8 +267,10 @@
+@@ -249,8 +267,10 @@ if (PROJECT_IS_TOP_LEVEL)
  
    # The exported sgct target refers to these proprietary SDKs by target name, so their
    # binaries have to ship along and sgctConfig.cmake has to recreate the imported targets
@@ -233,10 +240,11 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
        string(TOUPPER ${sdk} sdk_var)
        get_target_property(sdk_implib ${sdk} IMPORTED_IMPLIB)
        get_target_property(sdk_library ${sdk} IMPORTED_LOCATION)
-diff -ruN a/src/config.cpp b/src/config.cpp
---- a/src/config.cpp	2026-11-16 21:30:11
-+++ b/src/config.cpp	2026-11-16 21:30:11
-@@ -1690,6 +1690,11 @@
+diff --git a/src/config.cpp b/src/config.cpp
+index b6d92fba..d0df8720 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -1589,6 +1589,11 @@ static void from_json(const nlohmann::json& j, Window::NDI& n) {
      parseValue(j, "group", n.groups);
  }
  
@@ -248,7 +256,7 @@ diff -ruN a/src/config.cpp b/src/config.cpp
  static void from_json(const nlohmann::json& j, Window::OpenXR& o) {
      parseValue(j, "enabled", o.enabled);
  }
-@@ -1760,6 +1765,7 @@
+@@ -1659,6 +1664,7 @@ static void from_json(const nlohmann::json& j, Window& w) {
  
      parseValue(j, "spout", w.spout);
      parseValue(j, "ndi", w.ndi);
@@ -256,7 +264,7 @@ diff -ruN a/src/config.cpp b/src/config.cpp
      if (auto it = j.find("openxr");  it != j.end()) {
          w.openxr = it->get<Window::OpenXR>();
      }
-@@ -1781,6 +1787,13 @@
+@@ -1680,6 +1686,13 @@ static void to_json(nlohmann::json& j, const Window::Spout& n) {
      }
  }
  
@@ -270,20 +278,22 @@ diff -ruN a/src/config.cpp b/src/config.cpp
  static void to_json(nlohmann::json& j, const Window::OpenXR& o) {
      j["enabled"] = o.enabled;
  }
-@@ -1921,6 +1934,10 @@
- 
-     if (w.ndi.has_value()) {
+@@ -1822,6 +1835,10 @@ static void to_json(nlohmann::json& j, const Window& w) {
          j["ndi"] = *w.ndi;
-+    }
-+
-+    if (w.syphon.has_value()) {
-+        j["syphon"] = *w.syphon;
      }
  
++    if (w.syphon.has_value()) {
++        j["syphon"] = *w.syphon;
++    }
++
      if (w.openxr.has_value()) {
-diff -ruN a/src/syphonserver.h b/src/syphonserver.h
+         j["openxr"] = *w.openxr;
+     }
+diff --git a/src/syphonserver.h b/src/syphonserver.h
+new file mode 100644
+index 00000000..ba6a0c07
 --- /dev/null
-+++ b/src/syphonserver.h	2026-11-16 21:30:11
++++ b/src/syphonserver.h
 @@ -0,0 +1,39 @@
 +/*****************************************************************************************
 + * SGCT                                                                                  *
@@ -324,9 +334,11 @@ diff -ruN a/src/syphonserver.h b/src/syphonserver.h
 +} // namespace sgct::syphon
 +
 +#endif // __SGCT__SYPHONSERVER__H__
-diff -ruN a/src/syphonserver.mm b/src/syphonserver.mm
+diff --git a/src/syphonserver.mm b/src/syphonserver.mm
+new file mode 100644
+index 00000000..ea48a75d
 --- /dev/null
-+++ b/src/syphonserver.mm	2026-11-16 21:30:11
++++ b/src/syphonserver.mm
 @@ -0,0 +1,100 @@
 +/*****************************************************************************************
 + * SGCT                                                                                  *
@@ -428,9 +440,10 @@ diff -ruN a/src/syphonserver.mm b/src/syphonserver.mm
 +}
 +
 +} // namespace sgct::syphon
-diff -ruN a/src/window.cpp b/src/window.cpp
---- a/src/window.cpp	2026-11-16 21:30:11
-+++ b/src/window.cpp	2026-11-16 21:30:11
+diff --git a/src/window.cpp b/src/window.cpp
+index b38bf30f..aafc2024 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
 @@ -27,6 +27,7 @@
  #include <algorithm>
  #include <array>
@@ -472,7 +485,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  
  #define Err(code, msg) Error(Error::Component::Window, code, msg)
  
-@@ -453,6 +473,61 @@
+@@ -459,6 +479,61 @@ config::Window createScalableConfiguration(
      return res;
  }
  
@@ -534,7 +547,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  Window::Window(const config::Window& window)
      : _name(window.name.value_or(""))
      , _tags(window.tags)
-@@ -501,40 +576,46 @@
+@@ -507,40 +582,46 @@ Window::Window(const config::Window& window)
          setFixResolution(true);
      }
  
@@ -602,7 +615,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  #ifdef SGCT_HAS_SCALABLE
      if (window.scalable.has_value()) {
          _scalableMesh.path = window.scalable->mesh;
-@@ -549,6 +630,167 @@
+@@ -555,6 +636,167 @@ Window::Window(const config::Window& window)
  
  Window::~Window() = default;
  
@@ -770,7 +783,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
      ZoneScoped;
  
-@@ -804,15 +1046,21 @@
+@@ -777,15 +1019,21 @@ void Window::closeWindow() {
      }
  #endif // SGCT_HAS_SPOUT
  
@@ -799,7 +812,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  
      makeSharedContextCurrent();
  
-@@ -827,10 +1075,6 @@
+@@ -800,10 +1048,6 @@ void Window::closeWindow() {
          destroyFBOs();
      }
  
@@ -810,12 +823,19 @@ diff -ruN a/src/window.cpp b/src/window.cpp
      Log::Info(std::format("Deleting VBOs for window {}", _id));
      glDeleteBuffers(1, &_vbo);
      _vbo = 0;
-@@ -912,15 +1156,16 @@
+@@ -885,22 +1129,16 @@ void Window::initialize() {
      }
  #endif // SGCT_HAS_SPOUT
  
 -#ifdef SGCT_HAS_NDI
 -    if (_ndi.handle) {
+-        // The size of the framebuffer is only known after the window was opened
+-        _ndi.videoFrame.xres = _framebufferRes.x;
+-        _ndi.videoFrame.yres = _framebufferRes.y;
+-        _ndi.videoFrame.line_stride_in_bytes = -_framebufferRes.x * 4;
+-        _ndi.videoFrame.picture_aspect_ratio =
+-            static_cast<float>(_framebufferRes.x) /
+-            static_cast<float>(_framebufferRes.y);
 -        const GLsizeiptr bufferSize = _framebufferRes.x * _framebufferRes.y * 4;
 -        glCreateBuffers(3, _ndi.pingPongPbo);
 -        glNamedBufferData(_ndi.pingPongPbo[0], bufferSize, nullptr, GL_STREAM_READ);
@@ -835,25 +855,29 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  
      for (const std::unique_ptr<Viewport>& vp : _viewports) {
          vp->initialize(
-@@ -1002,27 +1247,7 @@
-         ));
-         _pendingWindowSize = std::nullopt;
+@@ -993,31 +1231,7 @@ void Window::updateResolutions() {
+ 
+         _pendingFramebufferRes = std::nullopt;
  
 -#ifdef SGCT_HAS_NDI
--        if (!_useFixResolution && _ndi.handle) {
--            _ndi.videoFrame.xres = _windowSize.x;
--            _ndi.videoFrame.yres = _windowSize.y;
+-        // The buffers do not exist yet if the resolution is set before the initialization
+-        if (_ndi.handle && _ndi.pingPongPbo[0] != 0) {
+-            // The frames are read from the framebuffer texture, whose size differs from
+-            // the size of the window on displays that use a content scale
+-            _ndi.videoFrame.xres = _framebufferRes.x;
+-            _ndi.videoFrame.yres = _framebufferRes.y;
 -            _ndi.videoFrame.picture_aspect_ratio =
--                static_cast<float>(_windowSize.x) / static_cast<float>(_windowSize.y);
+-                static_cast<float>(_framebufferRes.x) /
+-                static_cast<float>(_framebufferRes.y);
 -            // We have a negative stride to account for the fact that OpenGL textures have
 -            // their y-axis flipped compared to DirectX textures
--            _ndi.videoFrame.line_stride_in_bytes = -_windowSize.x * 4;
+-            _ndi.videoFrame.line_stride_in_bytes = -_framebufferRes.x * 4;
 -
 -            // We need to send an "empty" frame as otherwise NDI might be in the middle of
 -            // sending out one of the buffers that we are resizing. This extra call will
 -            // force a synchronization
 -            NDIlib_send_send_video_async_v2(_ndi.handle, nullptr);
--            const int bufferSize = _windowSize.x * _windowSize.y * 4;
+-            const int bufferSize = _framebufferRes.x * _framebufferRes.y * 4;
 -            glNamedBufferData(_ndi.pingPongPbo[0], bufferSize, nullptr, GL_STREAM_READ);
 -            glNamedBufferData(_ndi.pingPongPbo[1], bufferSize, nullptr, GL_STREAM_READ);
 -            glNamedBufferData(_ndi.pingPongPbo[2], bufferSize, nullptr, GL_STREAM_READ);
@@ -863,8 +887,8 @@ diff -ruN a/src/window.cpp b/src/window.cpp
 +        // The readback ring follows a new framebuffer size by itself (readbackFrame)
      }
  
-     if (_pendingFramebufferRes) {
-@@ -1080,7 +1305,13 @@
+     // The framebuffer-to-window scale was computed once, at creation. A window created on
+@@ -1064,7 +1278,13 @@ void Window::update() {
  void Window::draw() {
      ZoneScopedN("Render window");
  
@@ -879,7 +903,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
          return;
      }
  
-@@ -1269,90 +1500,10 @@
+@@ -1239,90 +1459,10 @@ void Window::renderFBOTexture() {
      }
  #endif // SGCT_HAS_SPOUT
  
@@ -973,7 +997,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
  }
  
  void Window::swapBuffers(bool takeScreenshot) {
-@@ -1403,11 +1554,59 @@
+@@ -1381,12 +1521,60 @@ void Window::swapBuffers(bool takeScreenshot) {
      }
  #endif // SGCT_HAS_SCALABLE
  
@@ -1009,7 +1033,7 @@ diff -ruN a/src/window.cpp b/src/window.cpp
          glfwSwapBuffers(_windowHandle);
      }
  }
-+
+ 
 +#ifdef __APPLE__
 +bool Window::isHiddenOnScreen() const {
 +    // [NSWindow occlusionState] through the Objective-C runtime, so that this file stays
@@ -1030,13 +1054,15 @@ diff -ruN a/src/window.cpp b/src/window.cpp
 +    return false;
 +}
 +#endif // __APPLE__
- 
++
  void Window::makeOpenGLContextCurrent() {
      ZoneScoped;
-diff -ruN a/support/cmake/sgctConfig.cmake.in b/support/cmake/sgctConfig.cmake.in
---- a/support/cmake/sgctConfig.cmake.in	2026-11-16 21:30:11
-+++ b/support/cmake/sgctConfig.cmake.in	2026-11-16 21:30:11
-@@ -16,6 +16,16 @@
+ 
+diff --git a/support/cmake/sgctConfig.cmake.in b/support/cmake/sgctConfig.cmake.in
+index 2048acfe..b9be5179 100644
+--- a/support/cmake/sgctConfig.cmake.in
++++ b/support/cmake/sgctConfig.cmake.in
+@@ -16,6 +16,16 @@ if (NOT "@SGCT_NDI_IMPLIB@" STREQUAL "" AND NOT TARGET ndi)
    )
  endif ()
  

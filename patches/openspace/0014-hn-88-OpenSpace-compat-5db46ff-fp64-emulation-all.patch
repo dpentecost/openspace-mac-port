@@ -1,13 +1,13 @@
-From 74c3b63663586b0a1967339f66c4d4d626ec5fdf Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: spike <spike@localhost>
 Date: Wed, 11 Nov 2026 15:10:20 -0500
-Subject: [PATCH 14/15] hn-88 OpenSpace-compat 5db46ff fp64 emulation (all)
+Subject: [PATCH 13/35] hn-88 OpenSpace-compat 5db46ff fp64 emulation (all)
 
 ---
  include/openspace/util/nogpudouble.h          | 177 +++++
  modules/atmosphere/CMakeLists.txt             |   1 +
- .../rendering/atmospheredeferredcaster.cpp    | 368 ++++++++---
- .../rendering/atmospheredeferredcaster.h      |  95 ++-
+ .../rendering/atmospheredeferredcaster.cpp    | 365 ++++++++---
+ .../rendering/atmospheredeferredcaster.h      |  98 ++-
  .../shaders/atmosphere_deferred_fs_float.glsl | 602 +++++++++++++++++
  modules/base/CMakeLists.txt                   |   8 +
  .../rendering/grids/renderableboxgrid.cpp     |  63 +-
@@ -102,7 +102,7 @@ Subject: [PATCH 14/15] hn-88 OpenSpace-compat 5db46ff fp64 emulation (all)
  shaders/df64.glsl                             | 289 ++++++++
  src/CMakeLists.txt                            |   2 +
  support/runner/run_linux.py                   | 616 ++++++++++++++++++
- 98 files changed, 7661 insertions(+), 673 deletions(-)
+ 98 files changed, 7662 insertions(+), 672 deletions(-)
  create mode 100644 include/openspace/util/nogpudouble.h
  create mode 100644 modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
  create mode 100644 modules/base/shaders/arrow_vs_float.glsl
@@ -144,7 +144,7 @@ Subject: [PATCH 14/15] hn-88 OpenSpace-compat 5db46ff fp64 emulation (all)
 
 diff --git a/include/openspace/util/nogpudouble.h b/include/openspace/util/nogpudouble.h
 new file mode 100644
-index 000000000..fa0c6ec54
+index 0000000000..fa0c6ec54d
 --- /dev/null
 +++ b/include/openspace/util/nogpudouble.h
 @@ -0,0 +1,177 @@
@@ -326,7 +326,7 @@ index 000000000..fa0c6ec54
 +
 +} // namespace openspace
 diff --git a/modules/atmosphere/CMakeLists.txt b/modules/atmosphere/CMakeLists.txt
-index 0c788698e..2d5a488f3 100644
+index 0c788698e5..2d5a488f36 100644
 --- a/modules/atmosphere/CMakeLists.txt
 +++ b/modules/atmosphere/CMakeLists.txt
 @@ -40,6 +40,7 @@ set(SHADER_FILES
@@ -338,18 +338,19 @@ index 0c788698e..2d5a488f3 100644
    shaders/calculation_vs.glsl
    shaders/delta_e_calc_fs.glsl
 diff --git a/modules/atmosphere/rendering/atmospheredeferredcaster.cpp b/modules/atmosphere/rendering/atmospheredeferredcaster.cpp
-index a69513432..1b380dd15 100644
+index 7b1d257d68..5e3bfd152b 100644
 --- a/modules/atmosphere/rendering/atmospheredeferredcaster.cpp
 +++ b/modules/atmosphere/rendering/atmospheredeferredcaster.cpp
-@@ -76,6 +76,7 @@
+@@ -76,6 +76,8 @@
  #include <algorithm>
  #include <array>
  #include <cmath>
 +#include <cstdlib>
- #include <cstring>
++#include <cstring>
  #include <filesystem>
  #include <fstream>
-@@ -86,8 +87,36 @@
+ #include <memory>
+@@ -85,8 +87,36 @@
  namespace {
      constexpr std::string_view _loggerCat = "AtmosphereDeferredcaster";
  
@@ -388,7 +389,7 @@ index a69513432..1b380dd15 100644
  
      template <GLenum colorBufferAttachment = GL_COLOR_ATTACHMENT0>
      void saveTextureFile(const std::filesystem::path& fileName, const glm::ivec2& size) {
-@@ -127,50 +156,50 @@ namespace {
+@@ -126,50 +156,50 @@ namespace {
          const glm::dvec3 col3 = glm::dvec3(mv[0][2], mv[1][2], mv[2][2]);
          const glm::dvec3 col4 = glm::dvec3(mv[0][3], mv[1][3], mv[2][3]);
  
@@ -458,7 +459,7 @@ index a69513432..1b380dd15 100644
  
          return !outsideFrustum;
      }
-@@ -206,6 +235,24 @@ namespace {
+@@ -205,6 +235,24 @@ namespace {
  
  namespace openspace {
  
@@ -483,9 +484,9 @@ index a69513432..1b380dd15 100644
  AtmosphereDeferredcaster::AtmosphereDeferredcaster(float textureScale,
                                         std::vector<ShadowConfiguration> shadowConfigArray,
                                                                bool saveCalculatedTextures)
-@@ -223,14 +270,46 @@ AtmosphereDeferredcaster::AtmosphereDeferredcaster(float textureScale,
-     std::memset(_uniformNameBuffer, '\0', sizeof(_uniformNameBuffer));
-     std::strcpy(_uniformNameBuffer, "shadowDataArray[");
+@@ -220,14 +268,46 @@ AtmosphereDeferredcaster::AtmosphereDeferredcaster(float textureScale,
+     , _saveCalculationTextures(saveCalculatedTextures)
+ {
      _shadowDataArrayCache.reserve(_shadowConfArray.size());
 +
 +    _gpuSupportsDouble = !checkNoGpuDoubleEnv().enabled;
@@ -532,7 +533,7 @@ index a69513432..1b380dd15 100644
      calculateAtmosphereParameters();
  }
  
-@@ -253,13 +332,13 @@ float AtmosphereDeferredcaster::eclipseShadow(const glm::dvec3& position) {
+@@ -250,13 +330,13 @@ float AtmosphereDeferredcaster::eclipseShadow(const glm::dvec3& position) {
  
      const ShadowRenderingStruct& shadow = _shadowDataArrayCache.front();
      const glm::dvec3 positionToCaster = shadow.casterPositionVec - position;
@@ -549,7 +550,7 @@ index a69513432..1b380dd15 100644
  
      const float radiusPenumbra = static_cast<float>(
          shadow.radiusCaster * (shadowLength + shadow.penumbra) / shadow.penumbra
-@@ -308,19 +387,19 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
+@@ -305,19 +385,19 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
      );
  
      // Number of planet radii to use as distance threshold for culling
@@ -573,7 +574,7 @@ index a69513432..1b380dd15 100644
  
      constexpr double DistanceCullingRadii = 5000;
      const glm::dmat4 MV = glm::dmat4(data.camera.sgctInternal.projectionMatrix()) *
-@@ -331,61 +410,101 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
+@@ -328,61 +408,101 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
          return;
      }
  
@@ -713,7 +714,7 @@ index a69513432..1b380dd15 100644
      _shadowDataArrayCache.clear();
      const double time = data.time.j2000Seconds();
      for (ShadowConfiguration& shadowConf : _shadowConfArray) {
-@@ -443,22 +562,22 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
+@@ -440,22 +560,22 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
              return;
          }
  
@@ -742,65 +743,44 @@ index a69513432..1b380dd15 100644
              (glm::length(planetCasterProj) + xpTest) / xpTest;
  
          const double casterDistSun = glm::length(casterPos - sunPosWorld);
-@@ -498,20 +617,46 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
-         program.setUniform(_uniformNameBuffer, sd.isShadowing);
+@@ -495,14 +615,30 @@ void AtmosphereDeferredcaster::preRaycast(const RenderData& data, const Deferred
  
+         program.setUniform(loc.isShadowing, sd.isShadowing);
          if (sd.isShadowing) {
--            std::strcpy(bf, "].xp\0");
--            program.setUniform(_uniformNameBuffer, sd.penumbra);
--            std::strcpy(bf, "].xu\0");
--            program.setUniform(_uniformNameBuffer, sd.umbra);
--            std::strcpy(bf, "].rc\0");
--            program.setUniform(_uniformNameBuffer, sd.radiusCaster);
--            std::strcpy(bf, "].sourceCasterVec\0");
--            program.setUniform(_uniformNameBuffer, sd.sourceCasterVec);
--            std::strcpy(bf, "].casterPositionVec\0");
--            program.setUniform(_uniformNameBuffer, sd.casterPositionVec);
+-            program.setUniform(loc.xp, sd.penumbra);
+-            program.setUniform(loc.xu, sd.umbra);
+-            program.setUniform(loc.rc, sd.radiusCaster);
+-            program.setUniform(loc.sourceCasterVec, sd.sourceCasterVec);
+-            program.setUniform(loc.casterPositionVec, sd.casterPositionVec);
 +            if (_gpuSupportsDouble) {
 +                // Native double path: send geometry in metres as double
-+                std::strcpy(bf, "].xp\0");
-+                program.setUniform(_uniformNameBuffer, sd.penumbra);
-+                std::strcpy(bf, "].xu\0");
-+                program.setUniform(_uniformNameBuffer, sd.umbra);
-+                std::strcpy(bf, "].rc\0");
-+                program.setUniform(_uniformNameBuffer, sd.radiusCaster);
-+                std::strcpy(bf, "].sourceCasterVec\0");
-+                program.setUniform(_uniformNameBuffer, sd.sourceCasterVec);
-+                std::strcpy(bf, "].casterPositionVec\0");
-+                program.setUniform(_uniformNameBuffer, sd.casterPositionVec);
++                program.setUniform(loc.xp, sd.penumbra);
++                program.setUniform(loc.xu, sd.umbra);
++                program.setUniform(loc.rc, sd.radiusCaster);
++                program.setUniform(loc.sourceCasterVec, sd.sourceCasterVec);
++                program.setUniform(loc.casterPositionVec, sd.casterPositionVec);
 +            }
 +            else {
 +                // Float-emulation path: send geometry in metres matching double path.
 +                // casterPositionVec is split into (hi, lo) in metres (world space).
-+                std::strcpy(bf, "].xp\0");
-+                program.setUniform(_uniformNameBuffer,
-+                                   static_cast<float>(sd.penumbra));
-+                std::strcpy(bf, "].xu\0");
-+                program.setUniform(_uniformNameBuffer,
-+                                   static_cast<float>(sd.umbra));
-+                std::strcpy(bf, "].rc\0");
-+                program.setUniform(_uniformNameBuffer,
-+                                   static_cast<float>(sd.radiusCaster));
-+                std::strcpy(bf, "].sourceCasterVec\0");
-+                program.setUniform(_uniformNameBuffer,
-+                                   glm::vec3(sd.sourceCasterVec));
++                program.setUniform(loc.xp, static_cast<float>(sd.penumbra));
++                program.setUniform(loc.xu, static_cast<float>(sd.umbra));
++                program.setUniform(loc.rc, static_cast<float>(sd.radiusCaster));
++                program.setUniform(loc.sourceCasterVec, glm::vec3(sd.sourceCasterVec));
 +
 +                const glm::vec3 cpos_hi = glm::vec3(sd.casterPositionVec);
 +                const glm::vec3 cpos_lo = glm::vec3(sd.casterPositionVec - glm::dvec3(cpos_hi));
-+                std::strcpy(bf, "].casterPositionVec_hi\0");
-+                program.setUniform(_uniformNameBuffer, cpos_hi);
-+                std::strcpy(bf, "].casterPositionVec_lo\0");
-+                program.setUniform(_uniformNameBuffer, cpos_lo);
++                program.setUniform(loc.casterPositionVec_hi, cpos_hi);
++                program.setUniform(loc.casterPositionVec_lo, cpos_lo);
 +            }
          }
-         counter++;
      }
 -    program.setUniform(_uniformCache.hardShadows, _hardShadowsEnabled);
 +    program.setUniform(_uniformCacheCommon.hardShadows, _hardShadowsEnabled);
  }
  
  void AtmosphereDeferredcaster::postRaycast(const RenderData&, const DeferredcastData&,
-@@ -527,7 +672,14 @@ void AtmosphereDeferredcaster::postRaycast(const RenderData&, const Deferredcast
+@@ -518,7 +654,14 @@ void AtmosphereDeferredcaster::postRaycast(const RenderData&, const Deferredcast
  }
  
  std::filesystem::path AtmosphereDeferredcaster::deferredcastFSPath() const {
@@ -816,7 +796,7 @@ index a69513432..1b380dd15 100644
  }
  
  std::filesystem::path AtmosphereDeferredcaster::deferredcastVSPath() const {
-@@ -539,7 +691,13 @@ std::filesystem::path AtmosphereDeferredcaster::helperPath() const {
+@@ -530,7 +673,13 @@ std::filesystem::path AtmosphereDeferredcaster::helperPath() const {
  }
  
  void AtmosphereDeferredcaster::initializeCachedVariables(opengl::ProgramObject& program) {
@@ -828,10 +808,37 @@ index a69513432..1b380dd15 100644
 +    else {
 +        opengl::updateUniformLocations(program, _uniformCacheFloat);
 +    }
+ 
+     _shadowUniformLocations.clear();
+     _shadowUniformLocations.reserve(_shadowConfArray.size());
+@@ -541,14 +690,22 @@ void AtmosphereDeferredcaster::initializeCachedVariables(opengl::ProgramObject&
+             );
+         };
+ 
+-        _shadowUniformLocations.push_back({
++        ShadowUniformLocations loc = {
+             .isShadowing = location("isShadowing"),
+             .xp = location("xp"),
+             .xu = location("xu"),
+             .rc = location("rc"),
+-            .sourceCasterVec = location("sourceCasterVec"),
+-            .casterPositionVec = location("casterPositionVec")
+-        });
++            .sourceCasterVec = location("sourceCasterVec")
++        };
++        // The double shader has casterPositionVec, the float shader the (hi, lo) pair
++        if (_gpuSupportsDouble) {
++            loc.casterPositionVec = location("casterPositionVec");
++        }
++        else {
++            loc.casterPositionVec_hi = location("casterPositionVec_hi");
++            loc.casterPositionVec_lo = location("casterPositionVec_lo");
++        }
++        _shadowUniformLocations.push_back(loc);
+     }
  }
  
- void AtmosphereDeferredcaster::setModelTransform(glm::dmat4 transform) {
-@@ -563,22 +721,22 @@ void AtmosphereDeferredcaster::setParameters(float atmosphereRadius, float plane
+@@ -573,22 +730,22 @@ void AtmosphereDeferredcaster::setParameters(float atmosphereRadius, float plane
                                               bool sunFollowing, float sunAngularSize,
                                               SceneGraphNode* lightSourceNode)
  {
@@ -867,7 +874,7 @@ index a69513432..1b380dd15 100644
      // The light source may be nullptr which we interpret to mean a position of (0,0,0)
      _lightSourceNode = lightSourceNode;
  }
-@@ -1180,8 +1338,8 @@ void AtmosphereDeferredcaster::step3DTexture(opengl::ProgramObject& prg, int lay
+@@ -1190,8 +1347,8 @@ void AtmosphereDeferredcaster::step3DTexture(opengl::ProgramObject& prg, int lay
  {
      // See OpenGL redbook 8th Edition page 556 for Layered Rendering
      const float planet2 = _atmospherePlanetRadius * _atmospherePlanetRadius;
@@ -878,7 +885,7 @@ index a69513432..1b380dd15 100644
      float eps = 0.01f;
      if (layer > 0) {
          if (layer == (_rSamples - 1)) {
-@@ -1191,11 +1349,11 @@ void AtmosphereDeferredcaster::step3DTexture(opengl::ProgramObject& prg, int lay
+@@ -1201,11 +1358,11 @@ void AtmosphereDeferredcaster::step3DTexture(opengl::ProgramObject& prg, int lay
              eps = 0.f;
          }
      }
@@ -894,7 +901,7 @@ index a69513432..1b380dd15 100644
      prg.setUniform("r", r);
      prg.setUniform("dhdH", dminT, dH, dminG, dh);
 diff --git a/modules/atmosphere/rendering/atmospheredeferredcaster.h b/modules/atmosphere/rendering/atmospheredeferredcaster.h
-index f20af3db3..6b068a9a9 100644
+index 8458cd3aa5..d158bb0714 100644
 --- a/modules/atmosphere/rendering/atmospheredeferredcaster.h
 +++ b/modules/atmosphere/rendering/atmospheredeferredcaster.h
 @@ -30,6 +30,7 @@
@@ -1032,9 +1039,19 @@ index f20af3db3..6b068a9a9 100644
      // Atmosphere Debugging
      const bool _saveCalculationTextures = false;
  
+@@ -168,6 +207,9 @@ private:
+         GLint rc = -1;
+         GLint sourceCasterVec = -1;
+         GLint casterPositionVec = -1;
++        // The float shader's (hi, lo) pair for casterPositionVec (OpenSpace-compat)
++        GLint casterPositionVec_hi = -1;
++        GLint casterPositionVec_lo = -1;
+     };
+     /// One entry per shadow configuration, cached in #initializeCachedVariables
+     std::vector<ShadowUniformLocations> _shadowUniformLocations;
 diff --git a/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl b/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
 new file mode 100644
-index 000000000..de1b135e1
+index 0000000000..de1b135e18
 --- /dev/null
 +++ b/modules/atmosphere/shaders/atmosphere_deferred_fs_float.glsl
 @@ -0,0 +1,602 @@
@@ -1641,7 +1658,7 @@ index 000000000..de1b135e1
 +  out_color = vec4(c, 1.0);
 +}
 diff --git a/modules/base/CMakeLists.txt b/modules/base/CMakeLists.txt
-index 5a1957094..895e8c04b 100644
+index 5a19570942..895e8c04b0 100644
 --- a/modules/base/CMakeLists.txt
 +++ b/modules/base/CMakeLists.txt
 @@ -185,24 +185,30 @@ source_group("Source Files" FILES ${SOURCE_FILES})
@@ -1686,7 +1703,7 @@ index 5a1957094..895e8c04b 100644
    shaders/screenspaceinsetblackout_fs.glsl
    shaders/sphere_fs.glsl
 diff --git a/modules/base/rendering/grids/renderableboxgrid.cpp b/modules/base/rendering/grids/renderableboxgrid.cpp
-index 8f9caf744..7e25235fc 100644
+index 8f9caf744e..7e25235fc5 100644
 --- a/modules/base/rendering/grids/renderableboxgrid.cpp
 +++ b/modules/base/rendering/grids/renderableboxgrid.cpp
 @@ -29,6 +29,7 @@
@@ -1788,7 +1805,7 @@ index 8f9caf744..7e25235fc 100644
      _gridProgram->setUniform("gridColor", _color);
  
 diff --git a/modules/base/rendering/grids/renderableboxgrid.h b/modules/base/rendering/grids/renderableboxgrid.h
-index 9573e124f..85a6cec97 100644
+index 9573e124fa..85a6cec976 100644
 --- a/modules/base/rendering/grids/renderableboxgrid.h
 +++ b/modules/base/rendering/grids/renderableboxgrid.h
 @@ -30,6 +30,7 @@
@@ -1808,7 +1825,7 @@ index 9573e124f..85a6cec97 100644
      Vec3Property _color;
      FloatProperty _lineWidth;
 diff --git a/modules/base/rendering/grids/renderablegrid.cpp b/modules/base/rendering/grids/renderablegrid.cpp
-index 7f63c8074..a5f24968e 100644
+index 7f63c8074b..a5f24968e7 100644
 --- a/modules/base/rendering/grids/renderablegrid.cpp
 +++ b/modules/base/rendering/grids/renderablegrid.cpp
 @@ -29,6 +29,7 @@
@@ -1910,7 +1927,7 @@ index 7f63c8074..a5f24968e 100644
      _gridProgram->setUniform("gridColor", _color);
  
 diff --git a/modules/base/rendering/grids/renderablegrid.h b/modules/base/rendering/grids/renderablegrid.h
-index dd35a2390..88f1d833b 100644
+index dd35a23909..88f1d833bf 100644
 --- a/modules/base/rendering/grids/renderablegrid.h
 +++ b/modules/base/rendering/grids/renderablegrid.h
 @@ -33,6 +33,7 @@
@@ -1930,7 +1947,7 @@ index dd35a2390..88f1d833b 100644
      Vec3Property _color;
      Vec3Property _highlightColor;
 diff --git a/modules/base/rendering/grids/renderableradialgrid.cpp b/modules/base/rendering/grids/renderableradialgrid.cpp
-index b5d81d328..f3731b6f2 100644
+index b5d81d3280..f3731b6f2e 100644
 --- a/modules/base/rendering/grids/renderableradialgrid.cpp
 +++ b/modules/base/rendering/grids/renderableradialgrid.cpp
 @@ -30,6 +30,7 @@
@@ -2029,7 +2046,7 @@ index b5d81d328..f3731b6f2 100644
      _gridProgram->setUniform("gridColor", _color);
  
 diff --git a/modules/base/rendering/grids/renderableradialgrid.h b/modules/base/rendering/grids/renderableradialgrid.h
-index a9f5e01e4..0d382dfd9 100644
+index a9f5e01e4c..0d382dfd96 100644
 --- a/modules/base/rendering/grids/renderableradialgrid.h
 +++ b/modules/base/rendering/grids/renderableradialgrid.h
 @@ -35,6 +35,7 @@
@@ -2049,7 +2066,7 @@ index a9f5e01e4..0d382dfd9 100644
      Vec3Property _color;
      IVec2Property _gridSegments;
 diff --git a/modules/base/rendering/grids/renderablesphericalgrid.cpp b/modules/base/rendering/grids/renderablesphericalgrid.cpp
-index 716e10598..61bb7558c 100644
+index 716e10598f..61bb7558c2 100644
 --- a/modules/base/rendering/grids/renderablesphericalgrid.cpp
 +++ b/modules/base/rendering/grids/renderablesphericalgrid.cpp
 @@ -29,6 +29,7 @@
@@ -2151,7 +2168,7 @@ index 716e10598..61bb7558c 100644
      _gridProgram->setUniform("gridColor", _color);
  
 diff --git a/modules/base/rendering/grids/renderablesphericalgrid.h b/modules/base/rendering/grids/renderablesphericalgrid.h
-index 2792c74a8..374f829e0 100644
+index 2792c74a8d..374f829e04 100644
 --- a/modules/base/rendering/grids/renderablesphericalgrid.h
 +++ b/modules/base/rendering/grids/renderablesphericalgrid.h
 @@ -32,6 +32,7 @@
@@ -2173,10 +2190,10 @@ index 2792c74a8..374f829e0 100644
      Vec3Property _color;
      IntProperty _longSegments;
 diff --git a/modules/base/rendering/pointcloud/renderableinterpolatedpoints.cpp b/modules/base/rendering/pointcloud/renderableinterpolatedpoints.cpp
-index f714eab15..54553ffdc 100644
+index 6c501c3f61..52507c8f36 100644
 --- a/modules/base/rendering/pointcloud/renderableinterpolatedpoints.cpp
 +++ b/modules/base/rendering/pointcloud/renderableinterpolatedpoints.cpp
-@@ -332,15 +332,20 @@ void RenderableInterpolatedPoints::initialize() {
+@@ -337,15 +337,20 @@ void RenderableInterpolatedPoints::loadDataset() {
  }
  
  void RenderableInterpolatedPoints::initializeShadersAndGlExtras() {
@@ -2201,7 +2218,7 @@ index f714eab15..54553ffdc 100644
              );
          }
      );
-@@ -349,8 +354,10 @@ void RenderableInterpolatedPoints::initializeShadersAndGlExtras() {
+@@ -354,8 +359,10 @@ void RenderableInterpolatedPoints::initializeShadersAndGlExtras() {
  }
  
  void RenderableInterpolatedPoints::deinitializeShaders() {
@@ -2214,10 +2231,10 @@ index f714eab15..54553ffdc 100644
              global::renderEngine->removeRenderProgram(p);
          }
 diff --git a/modules/base/rendering/pointcloud/renderablepointcloud.cpp b/modules/base/rendering/pointcloud/renderablepointcloud.cpp
-index ff272dad0..64fa44712 100644
+index 28c2ea939f..0d3e90e5f6 100644
 --- a/modules/base/rendering/pointcloud/renderablepointcloud.cpp
 +++ b/modules/base/rendering/pointcloud/renderablepointcloud.cpp
-@@ -934,9 +934,25 @@ void RenderablePointCloud::initialize() {
+@@ -1078,9 +1078,25 @@ bool RenderablePointCloud::hasPointColorData() const {
  void RenderablePointCloud::initializeGL() {
      ZoneScoped;
  
@@ -2243,7 +2260,7 @@ index ff272dad0..64fa44712 100644
  
      if (_hasSpriteTexture) {
          switch (_textureMode) {
-@@ -965,14 +981,19 @@ void RenderablePointCloud::deinitializeGL() {
+@@ -1109,14 +1125,19 @@ void RenderablePointCloud::deinitializeGL() {
  }
  
  void RenderablePointCloud::initializeShadersAndGlExtras() {
@@ -2267,7 +2284,7 @@ index ff272dad0..64fa44712 100644
              );
          }
      );
-@@ -982,8 +1003,10 @@ void RenderablePointCloud::initializeShadersAndGlExtras() {
+@@ -1126,8 +1147,10 @@ void RenderablePointCloud::initializeShadersAndGlExtras() {
  }
  
  void RenderablePointCloud::deinitializeShaders() {
@@ -2279,7 +2296,7 @@ index ff272dad0..64fa44712 100644
          [](opengl::ProgramObject* p) {
              global::renderEngine->removeRenderProgram(p);
          }
-@@ -1270,23 +1293,45 @@ void RenderablePointCloud::renderPoints(const RenderData& data,
+@@ -1414,23 +1437,45 @@ void RenderablePointCloud::renderPoints(const RenderData& data,
  
      _program->activate();
  
@@ -2341,7 +2358,7 @@ index ff272dad0..64fa44712 100644
      _program->setUniform(_uniformCache.up, glm::vec3(orthoUp));
      _program->setUniform(_uniformCache.right, glm::vec3(orthoRight));
 diff --git a/modules/base/rendering/pointcloud/renderablepointcloud.h b/modules/base/rendering/pointcloud/renderablepointcloud.h
-index 5228c5777..dfddb3b93 100644
+index 636f16ebb2..0d0f3edd24 100644
 --- a/modules/base/rendering/pointcloud/renderablepointcloud.h
 +++ b/modules/base/rendering/pointcloud/renderablepointcloud.h
 @@ -44,6 +44,7 @@
@@ -2349,10 +2366,10 @@ index 5228c5777..dfddb3b93 100644
  #include <openspace/rendering/labelscomponent.h>
  #include <openspace/util/distanceconversion.h>
 +#include <openspace/util/nogpudouble.h>
+ #include <array>
  #include <filesystem>
  #include <memory>
- #include <unordered_map>
-@@ -224,9 +225,18 @@ protected:
+@@ -251,9 +252,18 @@ protected:
      std::filesystem::path _texturesDirectory;
  
      opengl::ProgramObject* _program = nullptr;
@@ -2373,7 +2390,7 @@ index 5228c5777..dfddb3b93 100644
          right, fadeInValue, hasSpriteTexture, spriteTexture, useTextureAlpha, useColorMap,
          colorMapTexture, cmapRangeMin, cmapRangeMax, nanColor, useNanColor,
 diff --git a/modules/base/rendering/renderablemodel.cpp b/modules/base/rendering/renderablemodel.cpp
-index 75b9408ec..0db03ae00 100644
+index 9344094245..3ec7e07ec1 100644
 --- a/modules/base/rendering/renderablemodel.cpp
 +++ b/modules/base/rendering/renderablemodel.cpp
 @@ -814,7 +814,17 @@ void RenderableModel::initializeGL() {
@@ -2419,7 +2436,7 @@ index 75b9408ec..0db03ae00 100644
  
      _quadProgram = BaseModule::ProgramObjectManager.request(
          "ModelOpacityProgram",
-@@ -959,7 +975,7 @@ void RenderableModel::deinitializeGL() {
+@@ -930,7 +946,7 @@ void RenderableModel::deinitializeGL() {
      glDeleteVertexArrays(1, &_vao);
      glDeleteBuffers(1, &_vbo);
  
@@ -2428,7 +2445,7 @@ index 75b9408ec..0db03ae00 100644
      if (!_vertexShaderPath.empty()) {
          program += "|vs=" + _vertexShaderPath.string();
      }
-@@ -990,16 +1006,19 @@ void RenderableModel::deinitializeGL() {
+@@ -961,16 +977,19 @@ void RenderableModel::deinitializeGL() {
  }
  
  void RenderableModel::createDepthMapResources() {
@@ -2452,7 +2469,7 @@ index 75b9408ec..0db03ae00 100644
              p->setIgnoreAttributeLocationError(opengl::ProgramObject::IgnoreError::Yes);
              p->setIgnoreUniformLocationError(opengl::ProgramObject::IgnoreError::Yes);
              return p;
-@@ -1008,12 +1027,15 @@ void RenderableModel::createDepthMapResources() {
+@@ -979,12 +998,15 @@ void RenderableModel::createDepthMapResources() {
  }
  
  void RenderableModel::releaseDepthMapResources() {
@@ -2469,7 +2486,7 @@ index 75b9408ec..0db03ae00 100644
  }
  
  void RenderableModel::render(const RenderData& data, RendererTasks&) {
-@@ -1126,8 +1148,18 @@ void RenderableModel::render(const RenderData& data, RendererTasks&) {
+@@ -1097,8 +1119,18 @@ void RenderableModel::render(const RenderData& data, RendererTasks&) {
      if (_castShadow && _lightSource) {
          ShadowInfo sm = global::renderEngine->renderer().shadowInformation(_shadowGroup);
  
@@ -2490,7 +2507,7 @@ index 75b9408ec..0db03ae00 100644
  
          shadowUnit.bind(sm.depthMap.texture);
          _program->setUniform(_uniformCache.shadow_depth_map, shadowUnit);
-@@ -1407,8 +1439,18 @@ void RenderableModel::renderForDepthMap(const glm::dmat4& vp) const {
+@@ -1398,8 +1430,18 @@ void RenderableModel::renderForDepthMap(const glm::dmat4& vp) const {
          glm::translate(glm::dmat4(1.0), glm::dvec3(_pivot.value())) *
          glm::scale(_modelTransform.value(), glm::dvec3(_modelScale));
  
@@ -2512,7 +2529,7 @@ index 75b9408ec..0db03ae00 100644
      glCullFace(GL_FRONT);
      if (isEnabled()) {
 diff --git a/modules/base/rendering/renderablemodel.h b/modules/base/rendering/renderablemodel.h
-index f62533a59..56abe1b2e 100644
+index f62533a594..56abe1b2ec 100644
 --- a/modules/base/rendering/renderablemodel.h
 +++ b/modules/base/rendering/renderablemodel.h
 @@ -36,6 +36,7 @@
@@ -2549,7 +2566,7 @@ index f62533a59..56abe1b2e 100644
  
      // Buffers for uniform uploading
 diff --git a/modules/base/rendering/renderablenodearrow.cpp b/modules/base/rendering/renderablenodearrow.cpp
-index e0195b57f..695153180 100644
+index e0195b57f6..695153180a 100644
 --- a/modules/base/rendering/renderablenodearrow.cpp
 +++ b/modules/base/rendering/renderablenodearrow.cpp
 @@ -412,21 +412,45 @@ RenderableNodeArrow::RenderableNodeArrow(const Dictionary& dictionary)
@@ -2610,7 +2627,7 @@ index e0195b57f..695153180 100644
              global::renderEngine->removeRenderProgram(p);
          }
 diff --git a/modules/base/rendering/renderablenodearrow.h b/modules/base/rendering/renderablenodearrow.h
-index ea15ab807..ae126f693 100644
+index ea15ab8072..ae126f6939 100644
 --- a/modules/base/rendering/renderablenodearrow.h
 +++ b/modules/base/rendering/renderablenodearrow.h
 @@ -33,6 +33,7 @@
@@ -2630,7 +2647,7 @@ index ea15ab807..ae126f693 100644
      StringProperty _start;
      StringProperty _end;
 diff --git a/modules/base/rendering/renderablenodeline.cpp b/modules/base/rendering/renderablenodeline.cpp
-index b77ba2d07..f594672c6 100644
+index b77ba2d075..f594672c6b 100644
 --- a/modules/base/rendering/renderablenodeline.cpp
 +++ b/modules/base/rendering/renderablenodeline.cpp
 @@ -300,16 +300,40 @@ std::string RenderableNodeLine::end() const {
@@ -2694,7 +2711,7 @@ index b77ba2d07..f594672c6 100644
              global::renderEngine->removeRenderProgram(p);
          }
 diff --git a/modules/base/rendering/renderablenodeline.h b/modules/base/rendering/renderablenodeline.h
-index 5e8edd378..7aaa48cd4 100644
+index 5e8edd3781..7aaa48cd49 100644
 --- a/modules/base/rendering/renderablenodeline.h
 +++ b/modules/base/rendering/renderablenodeline.h
 @@ -33,6 +33,7 @@
@@ -2714,7 +2731,7 @@ index 5e8edd378..7aaa48cd4 100644
      GLuint _vbo = 0;
  
 diff --git a/modules/base/rendering/renderabletrail.cpp b/modules/base/rendering/renderabletrail.cpp
-index 95f5af8f3..590f54b70 100644
+index 95f5af8f31..590f54b705 100644
 --- a/modules/base/rendering/renderabletrail.cpp
 +++ b/modules/base/rendering/renderabletrail.cpp
 @@ -28,6 +28,7 @@
@@ -2819,7 +2836,7 @@ index 95f5af8f3..590f54b70 100644
      const int sorting = [](RenderInformation::VertexSorting s) {
          switch (s) {
 diff --git a/modules/base/rendering/renderabletrail.h b/modules/base/rendering/renderabletrail.h
-index 00ec607c8..728f8be41 100644
+index 00ec607c86..728f8be415 100644
 --- a/modules/base/rendering/renderabletrail.h
 +++ b/modules/base/rendering/renderabletrail.h
 @@ -35,6 +35,7 @@
@@ -2850,7 +2867,7 @@ index 00ec607c8..728f8be41 100644
  } // namespace openspace
 diff --git a/modules/base/shaders/arrow_vs_float.glsl b/modules/base/shaders/arrow_vs_float.glsl
 new file mode 100644
-index 000000000..67bbaf951
+index 0000000000..67bbaf951c
 --- /dev/null
 +++ b/modules/base/shaders/arrow_vs_float.glsl
 @@ -0,0 +1,48 @@
@@ -2904,7 +2921,7 @@ index 000000000..67bbaf951
 +}
 diff --git a/modules/base/shaders/grid_vs_float.glsl b/modules/base/shaders/grid_vs_float.glsl
 new file mode 100644
-index 000000000..8e95d7078
+index 0000000000..8e95d7078c
 --- /dev/null
 +++ b/modules/base/shaders/grid_vs_float.glsl
 @@ -0,0 +1,58 @@
@@ -2968,7 +2985,7 @@ index 000000000..8e95d7078
 +}
 diff --git a/modules/base/shaders/line_vs_float.glsl b/modules/base/shaders/line_vs_float.glsl
 new file mode 100644
-index 000000000..c855b03ec
+index 0000000000..c855b03eca
 --- /dev/null
 +++ b/modules/base/shaders/line_vs_float.glsl
 @@ -0,0 +1,44 @@
@@ -3018,7 +3035,7 @@ index 000000000..c855b03ec
 +}
 diff --git a/modules/base/shaders/model_depth_vs_float.glsl b/modules/base/shaders/model_depth_vs_float.glsl
 new file mode 100644
-index 000000000..5bcc064f0
+index 0000000000..5bcc064f01
 --- /dev/null
 +++ b/modules/base/shaders/model_depth_vs_float.glsl
 @@ -0,0 +1,41 @@
@@ -3065,7 +3082,7 @@ index 000000000..5bcc064f0
 +}
 diff --git a/modules/base/shaders/model_vs_float.glsl b/modules/base/shaders/model_vs_float.glsl
 new file mode 100644
-index 000000000..23219f14a
+index 0000000000..23219f14a2
 --- /dev/null
 +++ b/modules/base/shaders/model_vs_float.glsl
 @@ -0,0 +1,82 @@
@@ -3153,7 +3170,7 @@ index 000000000..23219f14a
 +}
 diff --git a/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl b/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl
 new file mode 100644
-index 000000000..b5f2a95e2
+index 0000000000..b5f2a95e2a
 --- /dev/null
 +++ b/modules/base/shaders/pointcloud/pointcloud_gs_float.glsl
 @@ -0,0 +1,212 @@
@@ -3371,7 +3388,7 @@ index 000000000..b5f2a95e2
 +}
 diff --git a/modules/base/shaders/renderabletrail_fs_float.glsl b/modules/base/shaders/renderabletrail_fs_float.glsl
 new file mode 100644
-index 000000000..419e68e4c
+index 0000000000..419e68e4c2
 --- /dev/null
 +++ b/modules/base/shaders/renderabletrail_fs_float.glsl
 @@ -0,0 +1,76 @@
@@ -3453,7 +3470,7 @@ index 000000000..419e68e4c
 +}
 diff --git a/modules/base/shaders/renderabletrail_vs_float.glsl b/modules/base/shaders/renderabletrail_vs_float.glsl
 new file mode 100644
-index 000000000..14b7853de
+index 0000000000..14b7853dea
 --- /dev/null
 +++ b/modules/base/shaders/renderabletrail_vs_float.glsl
 @@ -0,0 +1,118 @@
@@ -3576,7 +3593,7 @@ index 000000000..14b7853de
 +  out_data.mathLine = 0.5 * (positionNdc.xy + vec2(1.0)) * viewport.zw;
 +}
 diff --git a/modules/digitaluniverse/CMakeLists.txt b/modules/digitaluniverse/CMakeLists.txt
-index f8ab2e6ad..6b9e43ac0 100644
+index f8ab2e6ad2..6b9e43ac02 100644
 --- a/modules/digitaluniverse/CMakeLists.txt
 +++ b/modules/digitaluniverse/CMakeLists.txt
 @@ -36,6 +36,7 @@ source_group("Source Files" FILES ${SOURCE_FILES})
@@ -3588,7 +3605,7 @@ index f8ab2e6ad..6b9e43ac0 100644
  )
  source_group("Shader Files" FILES ${SHADER_FILES})
 diff --git a/modules/digitaluniverse/rendering/renderabledumeshes.cpp b/modules/digitaluniverse/rendering/renderabledumeshes.cpp
-index 1273e38bf..2e36b27d1 100644
+index 1273e38bf6..2e36b27d1d 100644
 --- a/modules/digitaluniverse/rendering/renderabledumeshes.cpp
 +++ b/modules/digitaluniverse/rendering/renderabledumeshes.cpp
 @@ -271,18 +271,42 @@ void RenderableDUMeshes::initialize() {
@@ -3701,7 +3718,7 @@ index 1273e38bf..2e36b27d1 100644
  }
  
 diff --git a/modules/digitaluniverse/rendering/renderabledumeshes.h b/modules/digitaluniverse/rendering/renderabledumeshes.h
-index b7e6dcaf1..e70b2667d 100644
+index b7e6dcaf1f..e70b2667dc 100644
 --- a/modules/digitaluniverse/rendering/renderabledumeshes.h
 +++ b/modules/digitaluniverse/rendering/renderabledumeshes.h
 @@ -36,6 +36,7 @@
@@ -3726,7 +3743,7 @@ index b7e6dcaf1..e70b2667d 100644
      std::filesystem::path _speckFile;
 diff --git a/modules/digitaluniverse/shaders/dumesh_vs_float.glsl b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
 new file mode 100644
-index 000000000..0bc7d016c
+index 0000000000..0bc7d016cc
 --- /dev/null
 +++ b/modules/digitaluniverse/shaders/dumesh_vs_float.glsl
 @@ -0,0 +1,53 @@
@@ -3784,7 +3801,7 @@ index 000000000..0bc7d016c
 +  out_data.positionViewSpace = positionViewSpace;
 +}
 diff --git a/modules/fieldlinessequence/CMakeLists.txt b/modules/fieldlinessequence/CMakeLists.txt
-index 378b3f9c6..2a4b1335c 100644
+index 378b3f9c66..2a4b1335c9 100644
 --- a/modules/fieldlinessequence/CMakeLists.txt
 +++ b/modules/fieldlinessequence/CMakeLists.txt
 @@ -47,6 +47,7 @@ source_group("Source Files" FILES ${SOURCE_FILES})
@@ -3796,7 +3813,7 @@ index 378b3f9c6..2a4b1335c 100644
  source_group("Shader Files" FILES ${SHADER_FILES})
  
 diff --git a/modules/fieldlinessequence/rendering/renderablefieldlinessequence.cpp b/modules/fieldlinessequence/rendering/renderablefieldlinessequence.cpp
-index 0c9bdac99..d7a4e06cd 100644
+index 0c9bdac992..d7a4e06cdc 100644
 --- a/modules/fieldlinessequence/rendering/renderablefieldlinessequence.cpp
 +++ b/modules/fieldlinessequence/rendering/renderablefieldlinessequence.cpp
 @@ -798,9 +798,23 @@ void RenderableFieldlinesSequence::initialize() {
@@ -3845,7 +3862,7 @@ index 0c9bdac99..d7a4e06cd 100644
      _shaderProgram->setUniform("opacity", opacity());
  
 diff --git a/modules/fieldlinessequence/rendering/renderablefieldlinessequence.h b/modules/fieldlinessequence/rendering/renderablefieldlinessequence.h
-index 18aba2b3b..597a3e58d 100644
+index 18aba2b3b4..597a3e58d8 100644
 --- a/modules/fieldlinessequence/rendering/renderablefieldlinessequence.h
 +++ b/modules/fieldlinessequence/rendering/renderablefieldlinessequence.h
 @@ -40,6 +40,7 @@
@@ -3866,7 +3883,7 @@ index 18aba2b3b..597a3e58d 100644
      std::unique_ptr<TransferFunction> _transferFunction;
 diff --git a/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl b/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl
 new file mode 100644
-index 000000000..07d883a9d
+index 0000000000..07d883a9da
 --- /dev/null
 +++ b/modules/fieldlinessequence/shaders/fieldlinessequence_vs_float.glsl
 @@ -0,0 +1,116 @@
@@ -3987,7 +4004,7 @@ index 000000000..07d883a9d
 +  out_data.depth = gl_Position.w;
 +}
 diff --git a/modules/gaia/CMakeLists.txt b/modules/gaia/CMakeLists.txt
-index b6ebda271..4e5aa4030 100644
+index b6ebda271c..4e5aa4030c 100644
 --- a/modules/gaia/CMakeLists.txt
 +++ b/modules/gaia/CMakeLists.txt
 @@ -52,8 +52,11 @@ source_group("Source Files" FILES ${SOURCE_FILES})
@@ -4003,7 +4020,7 @@ index b6ebda271..4e5aa4030 100644
  )
  source_group("Shader Files" FILES ${SHADER_FILES})
 diff --git a/modules/gaia/rendering/renderablegaiastars.cpp b/modules/gaia/rendering/renderablegaiastars.cpp
-index 90f808780..7455600fd 100644
+index 4691540797..c701048db8 100644
 --- a/modules/gaia/rendering/renderablegaiastars.cpp
 +++ b/modules/gaia/rendering/renderablegaiastars.cpp
 @@ -608,20 +608,50 @@ RenderableGaiaStars::RenderableGaiaStars(const Dictionary& dictionary)
@@ -4095,7 +4112,7 @@ index 90f808780..7455600fd 100644
      _program->setUniform(
          _uniformCache.time,
          static_cast<float>(data.time.j2000Seconds())
-@@ -913,14 +953,26 @@ void RenderableGaiaStars::update(const UpdateData&) {
+@@ -914,14 +954,26 @@ void RenderableGaiaStars::update(const UpdateData&) {
  
      if (_program->isDirty()) [[unlikely]] {
          global::renderEngine->removeRenderProgram(_program.get());
@@ -4130,7 +4147,7 @@ index 90f808780..7455600fd 100644
  
          _program->setSsboBinding("ssbo_idx_data", _ssboIdxBinding->bindingNumber());
          _program->setSsboBinding("ssbo_comb_data", _ssboDataBinding->bindingNumber());
-@@ -928,10 +980,13 @@ void RenderableGaiaStars::update(const UpdateData&) {
+@@ -929,10 +981,13 @@ void RenderableGaiaStars::update(const UpdateData&) {
  
      if (_programTM->isDirty()) [[unlikely]] {
          global::renderEngine->removeRenderProgram(_programTM.get());
@@ -4147,7 +4164,7 @@ index 90f808780..7455600fd 100644
          opengl::updateUniformLocations(*_programTM, _uniformCacheTM);
      }
 diff --git a/modules/gaia/rendering/renderablegaiastars.h b/modules/gaia/rendering/renderablegaiastars.h
-index 36dc5b1ea..bdc136396 100644
+index 81bdaaabb1..4c98dedee9 100644
 --- a/modules/gaia/rendering/renderablegaiastars.h
 +++ b/modules/gaia/rendering/renderablegaiastars.h
 @@ -38,6 +38,7 @@
@@ -4176,10 +4193,10 @@ index 36dc5b1ea..bdc136396 100644
 +
      std::unique_ptr<opengl::ProgramObject> _programTM;
      UniformCache(renderedTexture, screenSize, filterSize, sigma, pixelWeightThreshold,
-         projection) _uniformCacheTM;
+         projection, viewScaling) _uniformCacheTM;
 diff --git a/modules/gaia/shaders/gaia_point_gs_float.glsl b/modules/gaia/shaders/gaia_point_gs_float.glsl
 new file mode 100644
-index 000000000..1ceb2143a
+index 0000000000..1ceb2143a9
 --- /dev/null
 +++ b/modules/gaia/shaders/gaia_point_gs_float.glsl
 @@ -0,0 +1,78 @@
@@ -4263,7 +4280,7 @@ index 000000000..1ceb2143a
 +}
 diff --git a/modules/gaia/shaders/gaia_ssbo_vs_float.glsl b/modules/gaia/shaders/gaia_ssbo_vs_float.glsl
 new file mode 100644
-index 000000000..94bf3d73e
+index 0000000000..94bf3d73e4
 --- /dev/null
 +++ b/modules/gaia/shaders/gaia_ssbo_vs_float.glsl
 @@ -0,0 +1,194 @@
@@ -4463,7 +4480,7 @@ index 000000000..94bf3d73e
 +}
 diff --git a/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl b/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl
 new file mode 100644
-index 000000000..ad7a28b14
+index 0000000000..ad7a28b145
 --- /dev/null
 +++ b/modules/gaia/shaders/gaia_tonemapping_point_fs_float.glsl
 @@ -0,0 +1,132 @@
@@ -4600,7 +4617,7 @@ index 000000000..ad7a28b14
 +  return frag;
 +}
 diff --git a/modules/galaxy/CMakeLists.txt b/modules/galaxy/CMakeLists.txt
-index 46d37a1ab..81ff02a41 100644
+index 46d37a1ab1..81ff02a410 100644
 --- a/modules/galaxy/CMakeLists.txt
 +++ b/modules/galaxy/CMakeLists.txt
 @@ -46,12 +46,15 @@ source_group("Source Files" FILES ${SOURCE_FILES})
@@ -4620,7 +4637,7 @@ index 46d37a1ab..81ff02a41 100644
  
  source_group("Shader Files" FILES ${SHADER_FILES})
 diff --git a/modules/galaxy/rendering/galaxyraycaster.cpp b/modules/galaxy/rendering/galaxyraycaster.cpp
-index 01a478d4c..35e0b02e0 100644
+index 01a478d4ca..35e0b02e05 100644
 --- a/modules/galaxy/rendering/galaxyraycaster.cpp
 +++ b/modules/galaxy/rendering/galaxyraycaster.cpp
 @@ -26,6 +26,7 @@
@@ -4705,7 +4722,7 @@ index 01a478d4c..35e0b02e0 100644
  
  std::filesystem::path GalaxyRaycaster::boundsFragmentShaderPath() const {
 diff --git a/modules/galaxy/rendering/galaxyraycaster.h b/modules/galaxy/rendering/galaxyraycaster.h
-index 90387f80f..61fd08a56 100644
+index 90387f80f2..61fd08a567 100644
 --- a/modules/galaxy/rendering/galaxyraycaster.h
 +++ b/modules/galaxy/rendering/galaxyraycaster.h
 @@ -28,6 +28,7 @@
@@ -4725,7 +4742,7 @@ index 90387f80f..61fd08a56 100644
      float _stepSize = 0.f;
      glm::mat4 _modelTransform = glm::mat4(1.f);
 diff --git a/modules/galaxy/rendering/renderablegalaxy.cpp b/modules/galaxy/rendering/renderablegalaxy.cpp
-index 67dee10f3..1a6c33691 100644
+index 656604655f..312b74af79 100644
 --- a/modules/galaxy/rendering/renderablegalaxy.cpp
 +++ b/modules/galaxy/rendering/renderablegalaxy.cpp
 @@ -444,17 +444,42 @@ void RenderableGalaxy::initializeGL() {
@@ -4799,7 +4816,7 @@ index 67dee10f3..1a6c33691 100644
  
      glCreateBuffers(1, &_positionVbo);
      glNamedBufferStorage(
-@@ -636,21 +667,44 @@ void RenderableGalaxy::renderPoints(const RenderData& data) {
+@@ -638,21 +669,44 @@ void RenderableGalaxy::renderPoints(const RenderData& data) {
      const glm::dmat4 cameraViewProjectionMatrix =
          glm::dmat4(data.camera.projectionMatrix()) * data.camera.combinedViewMatrix();
  
@@ -4855,7 +4872,7 @@ index 67dee10f3..1a6c33691 100644
  
      glBindVertexArray(_pointsVao);
      glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(_nPoints * _enabledPointsRatio));
-@@ -685,24 +739,47 @@ void RenderableGalaxy::renderBillboards(const RenderData& data) {
+@@ -687,24 +741,47 @@ void RenderableGalaxy::renderBillboards(const RenderData& data) {
      const glm::dmat4 cameraViewProjectionMatrix =
          glm::dmat4(data.camera.projectionMatrix()) * data.camera.combinedViewMatrix();
  
@@ -4914,7 +4931,7 @@ index 67dee10f3..1a6c33691 100644
      glBindVertexArray(_pointsVao);
      glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(_nPoints * _enabledPointsRatio));
 diff --git a/modules/galaxy/rendering/renderablegalaxy.h b/modules/galaxy/rendering/renderablegalaxy.h
-index a3c4ce227..e66994941 100644
+index a3c4ce2272..e66994941c 100644
 --- a/modules/galaxy/rendering/renderablegalaxy.h
 +++ b/modules/galaxy/rendering/renderablegalaxy.h
 @@ -33,6 +33,7 @@
@@ -4949,7 +4966,7 @@ index a3c4ce227..e66994941 100644
      GLuint _pointsVao = 0;
 diff --git a/modules/galaxy/shaders/billboard_gs_float.glsl b/modules/galaxy/shaders/billboard_gs_float.glsl
 new file mode 100644
-index 000000000..78008faea
+index 0000000000..78008faea5
 --- /dev/null
 +++ b/modules/galaxy/shaders/billboard_gs_float.glsl
 @@ -0,0 +1,138 @@
@@ -5093,7 +5110,7 @@ index 000000000..78008faea
 +}
 diff --git a/modules/galaxy/shaders/points_vs_float.glsl b/modules/galaxy/shaders/points_vs_float.glsl
 new file mode 100644
-index 000000000..8ea5aff46
+index 0000000000..8ea5aff46d
 --- /dev/null
 +++ b/modules/galaxy/shaders/points_vs_float.glsl
 @@ -0,0 +1,76 @@
@@ -5175,7 +5192,7 @@ index 000000000..8ea5aff46
 +}
 diff --git a/modules/galaxy/shaders/raycasterbounds_vs_float.glsl b/modules/galaxy/shaders/raycasterbounds_vs_float.glsl
 new file mode 100644
-index 000000000..21a939822
+index 0000000000..21a9398224
 --- /dev/null
 +++ b/modules/galaxy/shaders/raycasterbounds_vs_float.glsl
 @@ -0,0 +1,50 @@
@@ -5230,10 +5247,10 @@ index 000000000..21a939822
 +  gl_Position = z_normalization(projectionTransform * out_data.viewPosition);
 +}
 diff --git a/modules/globebrowsing/CMakeLists.txt b/modules/globebrowsing/CMakeLists.txt
-index eb80e913b..ebaa545a2 100644
+index 0fcd4ec6dd..fc2641f963 100644
 --- a/modules/globebrowsing/CMakeLists.txt
 +++ b/modules/globebrowsing/CMakeLists.txt
-@@ -123,23 +123,31 @@ source_group("Source Files" FILES ${SOURCE_FILES})
+@@ -124,23 +124,31 @@ source_group("Source Files" FILES ${SOURCE_FILES})
  
  set(SHADER_FILES
    shaders/advanced_rings_vs.glsl
@@ -5267,7 +5284,7 @@ index eb80e913b..ebaa545a2 100644
    shaders/tileheight.glsl
 diff --git a/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl b/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl
 new file mode 100644
-index 000000000..f3df2668c
+index 0000000000..f3df2668c5
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/advanced_rings_vs_float.glsl
 @@ -0,0 +1,65 @@
@@ -5338,7 +5355,7 @@ index 000000000..f3df2668c
 +}
 diff --git a/modules/globebrowsing/shaders/geojson_points_gs_float.glsl b/modules/globebrowsing/shaders/geojson_points_gs_float.glsl
 new file mode 100644
-index 000000000..b8d4852de
+index 0000000000..b8d4852de5
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/geojson_points_gs_float.glsl
 @@ -0,0 +1,172 @@
@@ -5516,7 +5533,7 @@ index 000000000..b8d4852de
 +}
 diff --git a/modules/globebrowsing/shaders/geojson_vs_float.glsl b/modules/globebrowsing/shaders/geojson_vs_float.glsl
 new file mode 100644
-index 000000000..0c2b0e8f1
+index 0000000000..0c2b0e8f19
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/geojson_vs_float.glsl
 @@ -0,0 +1,69 @@
@@ -5591,7 +5608,7 @@ index 000000000..0c2b0e8f1
 +}
 diff --git a/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl b/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl
 new file mode 100644
-index 000000000..a4efde396
+index 0000000000..a4efde396f
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/globalrenderer_vs_float.glsl
 @@ -0,0 +1,188 @@
@@ -5785,7 +5802,7 @@ index 000000000..a4efde396
 +}
 diff --git a/modules/globebrowsing/shaders/localrenderer_vs_float.glsl b/modules/globebrowsing/shaders/localrenderer_vs_float.glsl
 new file mode 100644
-index 000000000..9c7172de3
+index 0000000000..9c7172de38
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/localrenderer_vs_float.glsl
 @@ -0,0 +1,171 @@
@@ -5962,7 +5979,7 @@ index 000000000..9c7172de3
 +}
 diff --git a/modules/globebrowsing/shaders/renderer_fs_float.glsl b/modules/globebrowsing/shaders/renderer_fs_float.glsl
 new file mode 100644
-index 000000000..5dfd7f9ee
+index 0000000000..5dfd7f9eee
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/renderer_fs_float.glsl
 @@ -0,0 +1,394 @@
@@ -6362,7 +6379,7 @@ index 000000000..5dfd7f9ee
 +}
 diff --git a/modules/globebrowsing/shaders/rings_geom_vs_float.glsl b/modules/globebrowsing/shaders/rings_geom_vs_float.glsl
 new file mode 100644
-index 000000000..723647ff2
+index 0000000000..723647ff2f
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/rings_geom_vs_float.glsl
 @@ -0,0 +1,54 @@
@@ -6422,7 +6439,7 @@ index 000000000..723647ff2
 +}
 diff --git a/modules/globebrowsing/shaders/rings_vs_float.glsl b/modules/globebrowsing/shaders/rings_vs_float.glsl
 new file mode 100644
-index 000000000..d8989d46c
+index 0000000000..d8989d46c2
 --- /dev/null
 +++ b/modules/globebrowsing/shaders/rings_vs_float.glsl
 @@ -0,0 +1,67 @@
@@ -6494,7 +6511,7 @@ index 000000000..d8989d46c
 +  out_data.screenSpaceDepth = gl_Position.w;
 +}
 diff --git a/modules/globebrowsing/src/geojson/geojsoncomponent.cpp b/modules/globebrowsing/src/geojson/geojsoncomponent.cpp
-index 7b5697003..43b542597 100644
+index 7b5697003b..43b5425973 100644
 --- a/modules/globebrowsing/src/geojson/geojsoncomponent.cpp
 +++ b/modules/globebrowsing/src/geojson/geojsoncomponent.cpp
 @@ -41,6 +41,7 @@
@@ -6537,7 +6554,7 @@ index 7b5697003..43b542597 100644
  
      for (GlobeGeometryFeature& g : _geometryFeatures) {
 diff --git a/modules/globebrowsing/src/geojson/geojsoncomponent.h b/modules/globebrowsing/src/geojson/geojsoncomponent.h
-index 107aab849..e55f4d63a 100644
+index 107aab8492..e55f4d63a5 100644
 --- a/modules/globebrowsing/src/geojson/geojsoncomponent.h
 +++ b/modules/globebrowsing/src/geojson/geojsoncomponent.h
 @@ -157,6 +157,7 @@ private:
@@ -6549,7 +6566,7 @@ index 107aab849..e55f4d63a 100644
  
  } // namespace openspace
 diff --git a/modules/globebrowsing/src/geojson/globegeometryfeature.cpp b/modules/globebrowsing/src/geojson/globegeometryfeature.cpp
-index 362f7345c..d77e64903 100644
+index 362f7345c7..d77e649030 100644
 --- a/modules/globebrowsing/src/geojson/globegeometryfeature.cpp
 +++ b/modules/globebrowsing/src/geojson/globegeometryfeature.cpp
 @@ -39,6 +39,7 @@
@@ -6611,7 +6628,7 @@ index 362f7345c..d77e64903 100644
  
      opengl::TextureUnit unit;
 diff --git a/modules/globebrowsing/src/geojson/globegeometryfeature.h b/modules/globebrowsing/src/geojson/globegeometryfeature.h
-index 8b32015f0..cce39752b 100644
+index 8b32015f0b..cce39752bb 100644
 --- a/modules/globebrowsing/src/geojson/globegeometryfeature.h
 +++ b/modules/globebrowsing/src/geojson/globegeometryfeature.h
 @@ -223,6 +223,7 @@ private:
@@ -6623,7 +6640,7 @@ index 8b32015f0..cce39752b 100644
  
  } // namespace openspace
 diff --git a/modules/globebrowsing/src/renderableglobe.cpp b/modules/globebrowsing/src/renderableglobe.cpp
-index c30f51cdc..35cd3e714 100644
+index 34502b1844..57aef7b93e 100644
 --- a/modules/globebrowsing/src/renderableglobe.cpp
 +++ b/modules/globebrowsing/src/renderableglobe.cpp
 @@ -53,6 +53,7 @@
@@ -6817,7 +6834,7 @@ index c30f51cdc..35cd3e714 100644
          shaderDictionary
      );
      assert_msg(_globalRenderer.program, "Failed to initialize programObject");
-@@ -2459,27 +2545,55 @@ void RenderableGlobe::calculateEclipseShadows(opengl::ProgramObject& programObje
+@@ -2463,27 +2549,55 @@ void RenderableGlobe::calculateEclipseShadows(opengl::ProgramObject& programObje
          programObject.setUniform(std::format(NameIsShadowing, counter), sd.isShadowing);
  
          if (sd.isShadowing) {
@@ -6886,7 +6903,7 @@ index c30f51cdc..35cd3e714 100644
  }
  
 diff --git a/modules/globebrowsing/src/renderableglobe.h b/modules/globebrowsing/src/renderableglobe.h
-index 097b61b06..54c73f647 100644
+index 097b61b064..54c73f6473 100644
 --- a/modules/globebrowsing/src/renderableglobe.h
 +++ b/modules/globebrowsing/src/renderableglobe.h
 @@ -318,6 +318,8 @@ private:
@@ -6899,7 +6916,7 @@ index 097b61b06..54c73f647 100644
  
  } // namespace openspace
 diff --git a/modules/globebrowsing/src/ringscomponent.cpp b/modules/globebrowsing/src/ringscomponent.cpp
-index 9f0eca10b..3372bde5c 100644
+index 9f0eca10bf..3372bde5ce 100644
 --- a/modules/globebrowsing/src/ringscomponent.cpp
 +++ b/modules/globebrowsing/src/ringscomponent.cpp
 @@ -360,17 +360,35 @@ bool RingsComponent::isReady() const {
@@ -7198,7 +7215,7 @@ index 9f0eca10b..3372bde5c 100644
      }
      catch (const RuntimeError& e) {
 diff --git a/modules/globebrowsing/src/ringscomponent.h b/modules/globebrowsing/src/ringscomponent.h
-index 4b5002604..de3032fc0 100644
+index 4b50026046..de3032fc04 100644
 --- a/modules/globebrowsing/src/ringscomponent.h
 +++ b/modules/globebrowsing/src/ringscomponent.h
 @@ -40,6 +40,7 @@
@@ -7237,7 +7254,7 @@ index 4b5002604..de3032fc0 100644
      std::unique_ptr<opengl::Texture> _textureForwards;
      std::unique_ptr<opengl::Texture> _textureBackwards;
 diff --git a/modules/solarbrowsing/CMakeLists.txt b/modules/solarbrowsing/CMakeLists.txt
-index fc1f4b45e..effe00d9e 100644
+index fc1f4b45e3..effe00d9e8 100644
 --- a/modules/solarbrowsing/CMakeLists.txt
 +++ b/modules/solarbrowsing/CMakeLists.txt
 @@ -53,7 +53,9 @@ set(SHADER_FILES
@@ -7251,7 +7268,7 @@ index fc1f4b45e..effe00d9e 100644
  source_group("Shader Files" FILES ${SHADER_FILES})
  
 diff --git a/modules/solarbrowsing/rendering/renderablesolarimageryprojection.cpp b/modules/solarbrowsing/rendering/renderablesolarimageryprojection.cpp
-index cca840f83..d64491140 100644
+index cca840f832..d644911404 100644
 --- a/modules/solarbrowsing/rendering/renderablesolarimageryprojection.cpp
 +++ b/modules/solarbrowsing/rendering/renderablesolarimageryprojection.cpp
 @@ -39,6 +39,7 @@
@@ -7358,7 +7375,7 @@ index cca840f83..d64491140 100644
          _shader->setUniform(
              std::format("contrastValue[{}]", i),
 diff --git a/modules/solarbrowsing/rendering/renderablesolarimageryprojection.h b/modules/solarbrowsing/rendering/renderablesolarimageryprojection.h
-index 71cb489a9..3e99a590d 100644
+index 71cb489a9f..3e99a590d3 100644
 --- a/modules/solarbrowsing/rendering/renderablesolarimageryprojection.h
 +++ b/modules/solarbrowsing/rendering/renderablesolarimageryprojection.h
 @@ -57,6 +57,7 @@ private:
@@ -7371,7 +7388,7 @@ index 71cb489a9..3e99a590d 100644
  } // namespace openspace
 diff --git a/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl b/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl
 new file mode 100644
-index 000000000..be61b99c6
+index 0000000000..be61b99c60
 --- /dev/null
 +++ b/modules/solarbrowsing/shaders/spacecraftimageprojection_fs_float.glsl
 @@ -0,0 +1,122 @@
@@ -7499,7 +7516,7 @@ index 000000000..be61b99c6
 +}
 diff --git a/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl b/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl
 new file mode 100644
-index 000000000..db87eca2c
+index 0000000000..db87eca2c5
 --- /dev/null
 +++ b/modules/solarbrowsing/shaders/spacecraftimageprojection_vs_float.glsl
 @@ -0,0 +1,69 @@
@@ -7573,7 +7590,7 @@ index 000000000..db87eca2c
 +  gl_Position = out_data.positionScreenSpace;
 +}
 diff --git a/modules/space/CMakeLists.txt b/modules/space/CMakeLists.txt
-index 08790d278..f85e3554a 100644
+index 08790d2786..f85e3554a2 100644
 --- a/modules/space/CMakeLists.txt
 +++ b/modules/space/CMakeLists.txt
 @@ -74,24 +74,32 @@ set(SHADER_FILES
@@ -7610,7 +7627,7 @@ index 08790d278..f85e3554a 100644
  source_group("Shader Files" FILES ${SHADER_FILES})
  
 diff --git a/modules/space/rendering/renderableconstellationlines.cpp b/modules/space/rendering/renderableconstellationlines.cpp
-index 382517988..43e22295d 100644
+index 382517988e..43e22295d1 100644
 --- a/modules/space/rendering/renderableconstellationlines.cpp
 +++ b/modules/space/rendering/renderableconstellationlines.cpp
 @@ -24,6 +24,8 @@
@@ -7708,7 +7725,7 @@ index 382517988..43e22295d 100644
  }
  
 diff --git a/modules/space/rendering/renderableconstellationlines.h b/modules/space/rendering/renderableconstellationlines.h
-index 07b5cfecc..da1e13352 100644
+index 07b5cfecc1..da1e133525 100644
 --- a/modules/space/rendering/renderableconstellationlines.h
 +++ b/modules/space/rendering/renderableconstellationlines.h
 @@ -77,8 +77,10 @@ private:
@@ -7725,7 +7742,7 @@ index 07b5cfecc..da1e13352 100644
      DistanceUnit _constellationUnit = DistanceUnit::Parsec;
  
 diff --git a/modules/space/rendering/renderablefluxnodes.cpp b/modules/space/rendering/renderablefluxnodes.cpp
-index 0aa52f8a0..21fe8dc56 100644
+index 0aa52f8a09..21fe8dc562 100644
 --- a/modules/space/rendering/renderablefluxnodes.cpp
 +++ b/modules/space/rendering/renderablefluxnodes.cpp
 @@ -24,6 +24,8 @@
@@ -7795,7 +7812,7 @@ index 0aa52f8a0..21fe8dc56 100644
      _shaderProgram->setUniform(
          _uniformCache.usingCameraPerspective,
 diff --git a/modules/space/rendering/renderablefluxnodes.h b/modules/space/rendering/renderablefluxnodes.h
-index ae4bf8535..cae82a5d0 100644
+index ae4bf85357..cae82a5d0c 100644
 --- a/modules/space/rendering/renderablefluxnodes.h
 +++ b/modules/space/rendering/renderablefluxnodes.h
 @@ -218,6 +218,8 @@ private:
@@ -7808,7 +7825,7 @@ index ae4bf8535..cae82a5d0 100644
  
  } // namespace openspace
 diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
-index 977582d2d..050eebec2 100644
+index 977582d2d6..050eebec29 100644
 --- a/modules/space/rendering/renderableorbitalkepler.cpp
 +++ b/modules/space/rendering/renderableorbitalkepler.cpp
 @@ -32,6 +32,7 @@
@@ -8235,7 +8252,7 @@ index 977582d2d..050eebec2 100644
          glLineWidth(_appearance.trailWidth);
  
 diff --git a/modules/space/rendering/renderableorbitalkepler.h b/modules/space/rendering/renderableorbitalkepler.h
-index 848a7f0ee..df033f025 100644
+index 848a7f0ee1..df033f025e 100644
 --- a/modules/space/rendering/renderableorbitalkepler.h
 +++ b/modules/space/rendering/renderableorbitalkepler.h
 @@ -35,6 +35,7 @@
@@ -8275,7 +8292,7 @@ index 848a7f0ee..df033f025 100644
  
  } // namespace openspace
 diff --git a/modules/space/rendering/renderablestars.cpp b/modules/space/rendering/renderablestars.cpp
-index b13eddb71..f48b973ec 100644
+index b13eddb711..f48b973ec4 100644
 --- a/modules/space/rendering/renderablestars.cpp
 +++ b/modules/space/rendering/renderablestars.cpp
 @@ -44,6 +44,7 @@
@@ -8563,7 +8580,7 @@ index b13eddb71..f48b973ec 100644
  }
  
 diff --git a/modules/space/rendering/renderablestars.h b/modules/space/rendering/renderablestars.h
-index ab58b11f7..c30bac8e3 100644
+index ab58b11f76..c30bac8e3d 100644
 --- a/modules/space/rendering/renderablestars.h
 +++ b/modules/space/rendering/renderablestars.h
 @@ -39,6 +39,7 @@
@@ -8609,7 +8626,7 @@ index ab58b11f7..c30bac8e3 100644
      bool _speckFileIsDirty = true;
      bool _pointSpreadFunctionTextureIsDirty = true;
 diff --git a/modules/space/rendering/renderabletravelspeed.cpp b/modules/space/rendering/renderabletravelspeed.cpp
-index c67880fe6..2cfde8e2b 100644
+index c67880fe62..2cfde8e2b7 100644
 --- a/modules/space/rendering/renderabletravelspeed.cpp
 +++ b/modules/space/rendering/renderabletravelspeed.cpp
 @@ -24,6 +24,8 @@
@@ -8683,7 +8700,7 @@ index c67880fe6..2cfde8e2b 100644
          }
 diff --git a/modules/space/shaders/constellationlines_vs_float.glsl b/modules/space/shaders/constellationlines_vs_float.glsl
 new file mode 100644
-index 000000000..f59e019ba
+index 0000000000..f59e019ba3
 --- /dev/null
 +++ b/modules/space/shaders/constellationlines_vs_float.glsl
 @@ -0,0 +1,60 @@
@@ -8749,7 +8766,7 @@ index 000000000..f59e019ba
 +}
 diff --git a/modules/space/shaders/fluxnodes_vs_float.glsl b/modules/space/shaders/fluxnodes_vs_float.glsl
 new file mode 100644
-index 000000000..fd9d83c4e
+index 0000000000..fd9d83c4ed
 --- /dev/null
 +++ b/modules/space/shaders/fluxnodes_vs_float.glsl
 @@ -0,0 +1,233 @@
@@ -8988,7 +9005,7 @@ index 000000000..fd9d83c4e
 +}
 diff --git a/modules/space/shaders/keplerpoints_gs_float.glsl b/modules/space/shaders/keplerpoints_gs_float.glsl
 new file mode 100644
-index 000000000..bc0e4e706
+index 0000000000..bc0e4e7066
 --- /dev/null
 +++ b/modules/space/shaders/keplerpoints_gs_float.glsl
 @@ -0,0 +1,154 @@
@@ -9148,7 +9165,7 @@ index 000000000..bc0e4e706
 +}
 diff --git a/modules/space/shaders/keplerpoints_vs_float.glsl b/modules/space/shaders/keplerpoints_vs_float.glsl
 new file mode 100644
-index 000000000..c4c331d0c
+index 0000000000..c4c331d0cf
 --- /dev/null
 +++ b/modules/space/shaders/keplerpoints_vs_float.glsl
 @@ -0,0 +1,51 @@
@@ -9205,7 +9222,7 @@ index 000000000..c4c331d0c
 +}
 diff --git a/modules/space/shaders/keplertrails_vs_float.glsl b/modules/space/shaders/keplertrails_vs_float.glsl
 new file mode 100644
-index 000000000..a13f29eb0
+index 0000000000..a13f29eb09
 --- /dev/null
 +++ b/modules/space/shaders/keplertrails_vs_float.glsl
 @@ -0,0 +1,66 @@
@@ -9277,7 +9294,7 @@ index 000000000..a13f29eb0
 +}
 diff --git a/modules/space/shaders/star_gs_float.glsl b/modules/space/shaders/star_gs_float.glsl
 new file mode 100644
-index 000000000..e55a954b5
+index 0000000000..e55a954b5a
 --- /dev/null
 +++ b/modules/space/shaders/star_gs_float.glsl
 @@ -0,0 +1,241 @@
@@ -9524,7 +9541,7 @@ index 000000000..e55a954b5
 +}
 diff --git a/modules/space/shaders/star_vs_float.glsl b/modules/space/shaders/star_vs_float.glsl
 new file mode 100644
-index 000000000..1a7cdc89b
+index 0000000000..1a7cdc89b1
 --- /dev/null
 +++ b/modules/space/shaders/star_vs_float.glsl
 @@ -0,0 +1,66 @@
@@ -9596,7 +9613,7 @@ index 000000000..1a7cdc89b
 +}
 diff --git a/modules/space/shaders/travelspeed_vs_float.glsl b/modules/space/shaders/travelspeed_vs_float.glsl
 new file mode 100644
-index 000000000..9b651e839
+index 0000000000..9b651e8397
 --- /dev/null
 +++ b/modules/space/shaders/travelspeed_vs_float.glsl
 @@ -0,0 +1,60 @@
@@ -9662,7 +9679,7 @@ index 000000000..9b651e839
 +}
 diff --git a/shaders/df64.glsl b/shaders/df64.glsl
 new file mode 100644
-index 000000000..f6065a807
+index 0000000000..f6065a8077
 --- /dev/null
 +++ b/shaders/df64.glsl
 @@ -0,0 +1,289 @@
@@ -9956,18 +9973,18 @@ index 000000000..f6065a807
 +
 +#endif // _OPENSPACE___DF64___GLSL_
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index bccbf1246..49672384a 100644
+index 8b9a9cf0dc..97ef5de076 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -45,6 +45,7 @@ set(OPENSPACE_SHADERS
-   ${PROJECT_SOURCE_DIR}/shaders/powerscaling/powerscaling_fs.glsl
+@@ -46,6 +46,7 @@ set(OPENSPACE_SHADERS
    ${PROJECT_SOURCE_DIR}/shaders/powerscaling/powerscaling_vs.glsl
    ${PROJECT_SOURCE_DIR}/shaders/powerscaling/powerscalingmath.glsl
+   ${PROJECT_SOURCE_DIR}/shaders/depth.glsl
 +  ${PROJECT_SOURCE_DIR}/shaders/df64.glsl
    ${PROJECT_SOURCE_DIR}/shaders/floatoperations.glsl
    ${PROJECT_SOURCE_DIR}/shaders/fragment.glsl
    ${PROJECT_SOURCE_DIR}/shaders/hdr.glsl
-@@ -384,6 +385,7 @@ target_sources(
+@@ -385,6 +386,7 @@ target_sources(
      ${PROJECT_SOURCE_DIR}/include/openspace/util/keys.h
      ${PROJECT_SOURCE_DIR}/include/openspace/util/memorymanager.h
      ${PROJECT_SOURCE_DIR}/include/openspace/util/mouse.h
@@ -9977,7 +9994,7 @@ index bccbf1246..49672384a 100644
      ${PROJECT_SOURCE_DIR}/include/openspace/util/progressbar.h
 diff --git a/support/runner/run_linux.py b/support/runner/run_linux.py
 new file mode 100755
-index 000000000..c1fd2f12b
+index 0000000000..c1fd2f12be
 --- /dev/null
 +++ b/support/runner/run_linux.py
 @@ -0,0 +1,616 @@
@@ -10597,6 +10614,3 @@ index 000000000..c1fd2f12b
 +
 +if __name__ == "__main__":
 +  main()
--- 
-2.54.0 (Apple Git-157)
-

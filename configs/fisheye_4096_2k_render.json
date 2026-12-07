@@ -1,10 +1,11 @@
 {
   "version": 2,
-  "masteraddress": "localhost",
+  "serveraddress": "localhost",
   "nodes": [
     {
       "address": "localhost",
       "port": 20401,
+      "vsync": false,
       "windows": [
         {
           "name": "OpenSpace",
@@ -71,10 +72,5 @@
     "license": "MIT License",
     "name": "Fisheye",
     "version": "1.0"
-  },
-  "settings": {
-    "display": {
-      "swapinterval": 0
-    }
   }
 }

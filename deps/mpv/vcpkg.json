@@ -2,7 +2,7 @@
   "name": "osmac-mpv-deps",
   "version-string": "1",
   "description": "Libraries for libmpv (OpenSpace's video module) on macOS, built by scripts/build-all.sh (stage mpv). LGPL only: no gpl, version3 or nonfree feature of ffmpeg.",
-  "builtin-baseline": "04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4",
+  "builtin-baseline": "0e54c56a29db185d784a3afeb864b8ca822c1866",
   "dependencies": [
     {
       "name": "ffmpeg",

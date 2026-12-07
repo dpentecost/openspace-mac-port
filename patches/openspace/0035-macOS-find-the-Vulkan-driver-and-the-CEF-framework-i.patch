@@ -1,7 +1,7 @@
-From fe20866fbd783a62262d379343bde294adf5364d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 18:28:51 -0500
-Subject: [PATCH 35/36] macOS: find the Vulkan driver and the CEF framework
+Subject: [PATCH 32/35] macOS: find the Vulkan driver and the CEF framework
  inside the app bundle at run time
 
 Patch 0016 forced VK_DRIVER_FILES to a folder fixed when building, and patch 0025 found
@@ -26,7 +26,7 @@ Upstream would:
  4 files changed, 61 insertions(+), 5 deletions(-)
 
 diff --git a/apps/OpenSpace/main.cpp b/apps/OpenSpace/main.cpp
-index 1d1c021..72f6aa9 100644
+index 237381b7cd..d3104cb26e 100644
 --- a/apps/OpenSpace/main.cpp
 +++ b/apps/OpenSpace/main.cpp
 @@ -62,6 +62,11 @@
@@ -78,7 +78,7 @@ index 1d1c021..72f6aa9 100644
          << " MESA_KK_SAFE_MATH=" << std::getenv("MESA_KK_SAFE_MATH")
          << " EGL_PLATFORM=" << std::getenv("EGL_PLATFORM")
 diff --git a/modules/webbrowser/include/cefhost.h b/modules/webbrowser/include/cefhost.h
-index 41ca381..8bf4ba8 100644
+index 41ca3810d0..8bf4ba8187 100644
 --- a/modules/webbrowser/include/cefhost.h
 +++ b/modules/webbrowser/include/cefhost.h
 @@ -25,10 +25,18 @@
@@ -101,7 +101,7 @@ index 41ca381..8bf4ba8 100644
  public:
      CefHost(const std::string& helperLocation, bool enableRemoteDebugging);
 diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
-index 4326158..9b95790 100644
+index 4326158b59..9b957908c1 100644
 --- a/modules/webbrowser/src/cefhost.cpp
 +++ b/modules/webbrowser/src/cefhost.cpp
 @@ -56,8 +56,30 @@ namespace {
@@ -145,7 +145,7 @@ index 4326158..9b95790 100644
          frameworks / "Chromium Embedded Framework.framework";
      const std::filesystem::path library = framework / "Chromium Embedded Framework";
 diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
-index 966bdfa..19a9ab3 100644
+index 641e039424..d3576f2d33 100644
 --- a/modules/webbrowser/webbrowsermodule.cpp
 +++ b/modules/webbrowser/webbrowsermodule.cpp
 @@ -91,7 +91,7 @@ namespace {
@@ -157,6 +157,3 @@ index 966bdfa..19a9ab3 100644
  #else // ^^^^ __APPLE__ // !__APPLE__ vvvv
          const std::filesystem::path execLocation = absPath(std::format(
              "${{BIN}}/{}", SubprocessPath
--- 
-2.54.0 (Apple Git-157)
-

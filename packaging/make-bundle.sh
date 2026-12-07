@@ -13,7 +13,8 @@
 #   work/prefix/mpv-product         libmpv (ffmpeg and the rest linked in, LGPL)
 #   work/prefix/syphon              Syphon.framework
 #   work/build/openspace-launcher-product  the launcher (step 6), when it exists
-# Env: BUNDLE_ID (default com.davidpentecost.openspace-mac, D4; the start apps add .desktop and .dome), SRC, WORK.
+# Env: REPORT_DIR (where check-bundle-<id>.txt goes; default: the current stage's reports
+# folder, see check-bundle.sh), BUNDLE_ID (default com.davidpentecost.openspace-mac, D4; the start apps add .desktop and .dome), SRC, WORK.
 #
 # Install names: every library is renamed @rpath/<name>; the executables get the rpath
 # @executable_path/../Frameworks and loose libraries @loader_path; every absolute path into
@@ -31,7 +32,7 @@ LAUNCHER="${LAUNCHER:-$WORK/build/openspace-launcher-product/OpenSpaceLauncher}"
 BUNDLE_ID="${BUNDLE_ID:-com.davidpentecost.openspace-mac}"   # D4 (Dave, 2 Dec, on the consultant's suggestion)
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
 OSCOMMIT=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)
-VERSION="0.6.0"
+VERSION="0.7.0"
 
 grep -q '^openspace-product ' "$SRC/bin/OpenSpace.build" || {
   echo "$SRC/bin/OpenSpace is not a product build ($(cat "$SRC/bin/OpenSpace.build"))" >&2; exit 1; }

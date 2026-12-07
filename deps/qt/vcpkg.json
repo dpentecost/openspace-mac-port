@@ -2,7 +2,7 @@
   "name": "osmac-qt",
   "version-string": "1",
   "description": "Qt 6 (qtbase only: Core, Gui, Widgets, Network) for the OpenSpace launcher study (P5b Study 4; Dave, 20 Nov: build Qt 6 in the folder). Open-source LGPLv3 build, dynamic frameworks (triplet arm64-osx-dynamic), no GPL-only module, TLS by Secure Transport (no OpenSSL). Built by scripts/p5b/build-qt.sh into work/build/qt; OpenSpace's own manifest and builds are unchanged.",
-  "builtin-baseline": "04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4",
+  "builtin-baseline": "0e54c56a29db185d784a3afeb864b8ca822c1866",
   "dependencies": [
     {
       "name": "qtbase",

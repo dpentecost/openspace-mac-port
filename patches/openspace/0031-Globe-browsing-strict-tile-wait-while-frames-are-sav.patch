@@ -1,7 +1,7 @@
-From e73f8b945d694a4cf2f5d33862448f48c4a00360 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Tue, 1 Dec 2026 17:38:33 -0500
-Subject: [PATCH 31/33] Globe browsing: strict tile wait while frames are saved
+Subject: [PATCH 28/35] Globe browsing: strict tile wait while frames are saved
 
 OSMAC_STRICT_TILE_WAIT=1, frame output only: each frame's pose is set first without
 saving; the frame is saved once, for 3 renders in a row at that pose, the anchor globe has
@@ -51,7 +51,7 @@ Upstream would:
 
 diff --git a/include/openspace/util/osmacstrictwait.h b/include/openspace/util/osmacstrictwait.h
 new file mode 100644
-index 0000000..59a1a07
+index 0000000000..59a1a07fb6
 --- /dev/null
 +++ b/include/openspace/util/osmacstrictwait.h
 @@ -0,0 +1,44 @@
@@ -100,7 +100,7 @@ index 0000000..59a1a07
 +
 +#endif // __OPENSPACE_CORE___OSMACSTRICTWAIT___H__
 diff --git a/modules/globebrowsing/src/asynctiledataprovider.cpp b/modules/globebrowsing/src/asynctiledataprovider.cpp
-index b0bd431..ad14dbb 100644
+index b0bd431f6f..ad14dbb444 100644
 --- a/modules/globebrowsing/src/asynctiledataprovider.cpp
 +++ b/modules/globebrowsing/src/asynctiledataprovider.cpp
 @@ -31,6 +31,7 @@
@@ -151,7 +151,7 @@ index b0bd431..ad14dbb 100644
      ZoneScoped;
  
 diff --git a/modules/globebrowsing/src/asynctiledataprovider.h b/modules/globebrowsing/src/asynctiledataprovider.h
-index fa96b0f..c333b5e 100644
+index fa96b0faad..c333b5edac 100644
 --- a/modules/globebrowsing/src/asynctiledataprovider.h
 +++ b/modules/globebrowsing/src/asynctiledataprovider.h
 @@ -44,6 +44,11 @@ struct RawTile;
@@ -175,7 +175,7 @@ index fa96b0f..c333b5e 100644
      /// The reader used for asynchronous reading
      std::unique_ptr<RawTileDataReader> _rawTileDataReader;
 diff --git a/modules/globebrowsing/src/renderableglobe.cpp b/modules/globebrowsing/src/renderableglobe.cpp
-index 35cd3e7..1deec1f 100644
+index 57aef7b93e..c6c54faaf4 100644
 --- a/modules/globebrowsing/src/renderableglobe.cpp
 +++ b/modules/globebrowsing/src/renderableglobe.cpp
 @@ -54,6 +54,7 @@
@@ -201,7 +201,7 @@ index 35cd3e7..1deec1f 100644
      _iterationsOfAvailableData =
          (_allChunksAvailable ? _iterationsOfAvailableData + 1 : 0);
      _iterationsOfUnavailableData =
-@@ -2899,6 +2905,7 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
+@@ -2903,6 +2909,7 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
  
          if (cn.status == Chunk::Status::WantSplit) {
              splitChunkNode(cn, 1);
@@ -209,7 +209,7 @@ index 35cd3e7..1deec1f 100644
          }
          else if (cn.status == Chunk::Status::DoNothing && !cn.colorTileOK) {
              // Checking cn.heightTileOK caused always not available for certain HiRISE
-@@ -2934,6 +2941,82 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
+@@ -2938,6 +2945,82 @@ bool RenderableGlobe::updateChunkTree(Chunk& cn, const RenderData& data,
      }
  }
  
@@ -293,7 +293,7 @@ index 35cd3e7..1deec1f 100644
                                    const glm::dmat4& mvp) const
  {
 diff --git a/modules/globebrowsing/src/renderableglobe.h b/modules/globebrowsing/src/renderableglobe.h
-index 54c73f6..18dac91 100644
+index 54c73f6473..18dac91fbf 100644
 --- a/modules/globebrowsing/src/renderableglobe.h
 +++ b/modules/globebrowsing/src/renderableglobe.h
 @@ -51,6 +51,10 @@
@@ -322,7 +322,7 @@ index 54c73f6..18dac91 100644
      bool _resetTileProviders = false;
      size_t _iterationsOfAvailableData = 0;
 diff --git a/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp b/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
-index d8d6486..a18bbe0 100644
+index d8d6486bc9..a18bbe027e 100644
 --- a/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
 +++ b/modules/globebrowsing/src/tileprovider/defaulttileprovider.cpp
 @@ -309,3 +309,16 @@ float DefaultTileProvider::noDataValueAsFloat() {
@@ -343,7 +343,7 @@ index d8d6486..a18bbe0 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/defaulttileprovider.h b/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
-index 4db194b..a43cd36 100644
+index 4db194bc75..a43cd36ebe 100644
 --- a/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
 +++ b/modules/globebrowsing/src/tileprovider/defaulttileprovider.h
 @@ -48,6 +48,8 @@ public:
@@ -356,7 +356,7 @@ index 4db194b..a43cd36 100644
      static openspace::Documentation Documentation();
  
 diff --git a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
-index 0e37c90..b33b10a 100644
+index 0e37c90bbd..b33b10a73c 100644
 --- a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
 +++ b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.cpp
 @@ -193,3 +193,16 @@ float ImageSequenceTileProvider::noDataValueAsFloat() {
@@ -377,7 +377,7 @@ index 0e37c90..b33b10a 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
-index 800df75..546eb33 100644
+index 800df75481..546eb33297 100644
 --- a/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
 +++ b/modules/globebrowsing/src/tileprovider/imagesequencetileprovider.h
 @@ -46,6 +46,8 @@ public:
@@ -390,10 +390,10 @@ index 800df75..546eb33 100644
      static openspace::Documentation Documentation();
  
 diff --git a/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp b/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
-index 86d16f6..a7b5103 100644
+index 60c619e391..46a3a7e7fb 100644
 --- a/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
 +++ b/modules/globebrowsing/src/tileprovider/temporaltileprovider.cpp
-@@ -871,3 +871,24 @@ float TemporalTileProvider::InterpolateTileProvider::noDataValueAsFloat() {
+@@ -873,3 +873,24 @@ float TemporalTileProvider::InterpolateTileProvider::noDataValueAsFloat() {
  }
  
  } // namespace openspace
@@ -419,7 +419,7 @@ index 86d16f6..a7b5103 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/temporaltileprovider.h b/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
-index 954d158..25784fb 100644
+index 954d158823..25784fb6c1 100644
 --- a/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
 +++ b/modules/globebrowsing/src/tileprovider/temporaltileprovider.h
 @@ -66,6 +66,8 @@ public:
@@ -441,7 +441,7 @@ index 954d158..25784fb 100644
          TileProvider* before = nullptr;
          TileProvider* t1 = nullptr;
 diff --git a/modules/globebrowsing/src/tileprovider/tileprovider.h b/modules/globebrowsing/src/tileprovider/tileprovider.h
-index 95bc158..7e4f54e 100644
+index 95bc1582c7..7e4f54e062 100644
 --- a/modules/globebrowsing/src/tileprovider/tileprovider.h
 +++ b/modules/globebrowsing/src/tileprovider/tileprovider.h
 @@ -117,6 +117,12 @@ struct TileProvider : public PropertyOwner {
@@ -458,7 +458,7 @@ index 95bc158..7e4f54e 100644
  
      std::string name;
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
-index 9c90e44..8a6ac20 100644
+index 9c90e445df..8a6ac20d1e 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbydate.cpp
 @@ -185,3 +185,16 @@ float TileProviderByDate::noDataValueAsFloat() {
@@ -479,7 +479,7 @@ index 9c90e44..8a6ac20 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbydate.h b/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
-index 2719e84..ad6824c 100644
+index 2719e844a4..ad6824ca16 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbydate.h
 @@ -41,6 +41,8 @@ public:
@@ -492,7 +492,7 @@ index 2719e84..ad6824c 100644
      static openspace::Documentation Documentation();
  
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
-index edbbb16..488017a 100644
+index edbbb167fd..488017a659 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.cpp
 @@ -177,3 +177,23 @@ float TileProviderByIndex::noDataValueAsFloat() {
@@ -520,7 +520,7 @@ index edbbb16..488017a 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
-index 78e0426..015d8ae 100644
+index 78e0426cad..015d8aefcf 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbyindex.h
 @@ -44,6 +44,8 @@ public:
@@ -533,7 +533,7 @@ index 78e0426..015d8ae 100644
      static openspace::Documentation Documentation();
  
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
-index 1ee073d..3588baa 100644
+index 1ee073d945..3588baa5fd 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.cpp
 @@ -225,3 +225,21 @@ float TileProviderByLevel::noDataValueAsFloat() {
@@ -559,7 +559,7 @@ index 1ee073d..3588baa 100644
 +
 +} // namespace openspace
 diff --git a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
-index 5605a00..40a8a3e 100644
+index 5605a008da..40a8a3e6de 100644
 --- a/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
 +++ b/modules/globebrowsing/src/tileprovider/tileproviderbylevel.h
 @@ -41,6 +41,8 @@ public:
@@ -572,7 +572,7 @@ index 5605a00..40a8a3e 100644
      static openspace::Documentation Documentation();
  
 diff --git a/src/interaction/sessionrecordinghandler.cpp b/src/interaction/sessionrecordinghandler.cpp
-index 1ed2c61..c578f9c 100644
+index 1ed2c614c6..c578f9cfda 100644
 --- a/src/interaction/sessionrecordinghandler.cpp
 +++ b/src/interaction/sessionrecordinghandler.cpp
 @@ -72,7 +72,16 @@
@@ -790,6 +790,3 @@ index 1ed2c61..c578f9c 100644
      if (!focusRenderable || focusRenderable->renderedWithDesiredData()) {
          return _playback.saveScreenshots.deltaTime;
      }
--- 
-2.54.0 (Apple Git-157)
-

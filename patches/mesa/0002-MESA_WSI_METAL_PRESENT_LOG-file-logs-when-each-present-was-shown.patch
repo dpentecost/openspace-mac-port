@@ -1,8 +1,8 @@
-From 0bcdd510bb6a1b83f550c355ddaaf5fd87edd379 Mon Sep 17 00:00:00 2001
+From 866829112ef437da415851edc5127a0813657b04 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Mon, 16 Nov 2026 00:27:18 -0500
-Subject: [PATCH] dev: MESA_WSI_METAL_PRESENT_LOG=<file> logs when each present
- was shown
+Subject: [PATCH 1/2] dev: MESA_WSI_METAL_PRESENT_LOG=<file> logs when each
+ present was shown
 
 One line per present when its presented handler runs: unix time, Metal's presentedTime (0 unshown, -1 released), paced. For frame pacing counts (OpenSpace macOS port, P2b task 4). Developer set only.
 ---
@@ -10,10 +10,10 @@ One line per present when its presented handler runs: unix time, Metal's present
  1 file changed, 38 insertions(+)
 
 diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
-index 8d13e0f..1b57a11 100644
+index 16332bb..40ce098 100644
 --- a/src/vulkan/wsi/wsi_common_metal.c
 +++ b/src/vulkan/wsi/wsi_common_metal.c
-@@ -20,6 +20,9 @@
+@@ -21,6 +21,9 @@
  #include "vulkan/vulkan_core.h"
  
  #include <assert.h>
@@ -23,7 +23,7 @@ index 8d13e0f..1b57a11 100644
  
  struct wsi_metal {
     struct wsi_interface base;
-@@ -1100,12 +1103,47 @@ wsi_metal_present_info_complete(struct wsi_metal_present_info *present_info,
+@@ -1101,12 +1104,47 @@ wsi_metal_present_info_complete(struct wsi_metal_present_info *present_info,
     mtx_unlock(&present_info->mutex);
  }
  

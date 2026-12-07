@@ -1,23 +1,15 @@
 {
   "version": 2,
-  "masteraddress": "localhost",
-  "settings": {
-    "display": {
-      "swapinterval": 1
-    }
-  },
+  "serveraddress": "localhost",
   "nodes": [
     {
       "address": "localhost",
       "port": 20401,
+      "vsync": true,
       "windows": [
         {
           "name": "OpenSpace",
           "stereo": "none",
-          "pos": {
-            "x": -1759,
-            "y": -1050
-          },
           "viewports": [
             {
               "tracked": true,
@@ -38,10 +30,6 @@
               }
             }
           ],
-          "size": {
-            "x": 2400,
-            "y": 1000
-          },
           "resizable": true
         }
       ]
@@ -59,9 +47,9 @@
   ],
   "meta": {
     "author": "OpenSpace Team",
-    "description": "OpenSpace Mac port, authoring: a resizable 2400x1000-point window on the LG ultrawide (1x), placed for the display layout of 13 Nov 2026 (portable display main, LG above it at GLFW (-1799, -1080)); vsync on. Not for measured runs (those use spike_960x540.json).",
+    "description": "OpenSpace Mac port, authoring: a resizable desktop window that opens centred on the main screen at 80% of its visible area, at that area's shape (no pos or size: SGCT patch 0010). The picture keeps its vertical field of view (vfov) at any window size or shape and in full screen; hfov is fitted to the window. vsync on. Not for measured runs (those use spike_960x540.json).",
     "license": "MIT License",
-    "name": "Authoring (LG)",
+    "name": "Authoring",
     "version": "1.0"
   }
 }

@@ -1,7 +1,7 @@
-From efa76dcf4fecc1d18f48000020c9ae888d85ad64 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 16:34:52 -0500
-Subject: [PATCH 21/21] macOS: watch files with FSEvents instead of the inotify
+Subject: [PATCH 19/35] macOS: watch files with FSEvents instead of the inotify
  stub
 
 Replaces patch 0004's stub (listeners recorded, never called) with one FSEvents stream
@@ -20,7 +20,7 @@ mark everything below the folder as changed. Links CoreServices.
  create mode 100644 src/filesystem/filesystem.apple.cpp
 
 diff --git a/include/openspace/filesystem/filesystem.h b/include/openspace/filesystem/filesystem.h
-index 2d92803..a44abec 100644
+index 2d92803f87..a44abec9e2 100644
 --- a/include/openspace/filesystem/filesystem.h
 +++ b/include/openspace/filesystem/filesystem.h
 @@ -34,9 +34,9 @@
@@ -100,10 +100,10 @@ index 2d92803..a44abec 100644
      static FileSystem* _instance;
  };
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 4967238..1e7a63d 100644
+index 97ef5de076..359bf0d163 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -448,6 +448,7 @@ target_sources(
+@@ -449,6 +449,7 @@ target_sources(
      events/eventengine_lua.inl
      filesystem/cachemanager.cpp
      filesystem/file.cpp
@@ -111,7 +111,7 @@ index 4967238..1e7a63d 100644
      filesystem/filesystem.cpp
      filesystem/filesystem.linux.cpp
      filesystem/filesystem.windows.cpp
-@@ -794,6 +795,11 @@ if (WIN32)
+@@ -795,6 +796,11 @@ if (WIN32)
    )
  endif ()
  
@@ -125,7 +125,7 @@ index 4967238..1e7a63d 100644
    target_include_directories(openspace-core SYSTEM PRIVATE "/usr/local/include")
 diff --git a/src/filesystem/filesystem.apple.cpp b/src/filesystem/filesystem.apple.cpp
 new file mode 100644
-index 0000000..46ddee7
+index 0000000000..46ddee708a
 --- /dev/null
 +++ b/src/filesystem/filesystem.apple.cpp
 @@ -0,0 +1,306 @@
@@ -436,7 +436,7 @@ index 0000000..46ddee7
 +
 +#endif // __APPLE__
 diff --git a/src/filesystem/filesystem.cpp b/src/filesystem/filesystem.cpp
-index 130ec4c..a5439fb 100644
+index 130ec4c93b..a5439fbbbd 100644
 --- a/src/filesystem/filesystem.cpp
 +++ b/src/filesystem/filesystem.cpp
 @@ -86,9 +86,7 @@ FileSystem::FileSystem() {
@@ -471,7 +471,7 @@ index 130ec4c..a5439fb 100644
  }
  
 diff --git a/src/filesystem/filesystem.linux.cpp b/src/filesystem/filesystem.linux.cpp
-index ddd3c3a..da6d388 100644
+index ddd3c3a13b..da6d388ba2 100644
 --- a/src/filesystem/filesystem.linux.cpp
 +++ b/src/filesystem/filesystem.linux.cpp
 @@ -22,7 +22,7 @@
@@ -557,6 +557,3 @@ index ddd3c3a..da6d388 100644
  
 -#endif // WIN32
 +#endif // !WIN32 && !__APPLE__
--- 
-2.54.0 (Apple Git-157)
-

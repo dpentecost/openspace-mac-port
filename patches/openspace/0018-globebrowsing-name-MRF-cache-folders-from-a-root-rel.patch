@@ -1,8 +1,8 @@
-From 4a64cb87d334af07b85ce437f0346bb1ad297d40 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Thu, 12 Nov 2026 21:18:30 -0500
-Subject: [PATCH] globebrowsing: name MRF cache folders from a root-relative
- path with a fixed hash
+Subject: [PATCH 17/35] globebrowsing: name MRF cache folders from a
+ root-relative path with a fixed hash
 
 The cache folder was named from std::hash of the dataset's absolute path, so every
 copy of OpenSpace in another folder (or a moved one) missed the whole cache, and a
@@ -14,7 +14,7 @@ the relative path; everything else as before. The hash is 64-bit FNV-1a.
  1 file changed, 54 insertions(+), 1 deletion(-)
 
 diff --git a/modules/globebrowsing/src/rawtiledatareader.cpp b/modules/globebrowsing/src/rawtiledatareader.cpp
-index b5edc36..1fad42e 100644
+index 6329b34132..10c12c16b7 100644
 --- a/modules/globebrowsing/src/rawtiledatareader.cpp
 +++ b/modules/globebrowsing/src/rawtiledatareader.cpp
 @@ -38,6 +38,7 @@
@@ -84,7 +84,7 @@ index b5edc36..1fad42e 100644
      enum class Side {
          Left = 0,
          Top,
-@@ -271,7 +324,7 @@ std::optional<std::string> RawTileDataReader::mrfCache() {
+@@ -425,7 +478,7 @@ std::optional<std::string> RawTileDataReader::mrfCache() {
      const GlobeBrowsingModule& mod = *global::moduleEngine->module<GlobeBrowsingModule>();
  
      const std::string datasetIdentifier =
@@ -93,6 +93,3 @@ index b5edc36..1fad42e 100644
      const std::string path = std::format("{}/{}/{}/",
          mod.mrfCacheLocation(), _cacheProperties.path, datasetIdentifier);
      const std::filesystem::path root = absPath(path);
--- 
-2.54.0 (Apple Git-157)
-

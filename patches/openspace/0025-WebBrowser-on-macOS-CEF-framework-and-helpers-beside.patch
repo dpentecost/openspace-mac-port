@@ -1,8 +1,8 @@
-From 07f084714f431335dacc4c43320ee37d3ce1c14a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 23:25:06 -0500
-Subject: [PATCH] WebBrowser on macOS: CEF framework and helpers beside a plain
- executable
+Subject: [PATCH 23/35] WebBrowser on macOS: CEF framework and helpers beside a
+ plain executable
 
 OpenSpace on macOS is a plain executable in bin/, not an app bundle. CEF's framework and
 its five helper apps (Chromium launches them by exact name: '<base> Helper', '(Alerts)',
@@ -24,7 +24,7 @@ build; COPY_MACOSX_RESOURCES no longer exists in CEF 127.
  4 files changed, 123 insertions(+), 77 deletions(-)
 
 diff --git a/modules/webbrowser/CMakeLists.txt b/modules/webbrowser/CMakeLists.txt
-index abe47bd..8e5ad4b 100644
+index 8d4c0765ec..b75dc442ed 100644
 --- a/modules/webbrowser/CMakeLists.txt
 +++ b/modules/webbrowser/CMakeLists.txt
 @@ -32,7 +32,8 @@ set(WEBBROWSER_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR} CACHE INTERNAL "WEBBROWSE
@@ -147,7 +147,7 @@ index abe47bd..8e5ad4b 100644
  else ()
    message(STATUS "Setting up WebBrowser CEF helper executable: ${CEF_HELPER_TARGET}")
    add_executable(${CEF_HELPER_TARGET} ${WEBBROWSER_HELPER_SOURCES})
-@@ -322,6 +359,13 @@ set_openspace_compile_settings(libcef_dll_wrapper)
+@@ -324,6 +361,13 @@ target_compile_features(libcef_dll_wrapper PRIVATE cxx_std_23)
  
  target_include_directories(${webbrowser_module} SYSTEM PUBLIC ${CEF_ROOT})
  
@@ -162,7 +162,7 @@ index abe47bd..8e5ad4b 100644
  
  set(deps "")
 diff --git a/modules/webbrowser/cmake/webbrowser_helpers.cmake b/modules/webbrowser/cmake/webbrowser_helpers.cmake
-index 811d2f4..1c26ecb 100644
+index 811d2f44a2..1c26ecb798 100644
 --- a/modules/webbrowser/cmake/webbrowser_helpers.cmake
 +++ b/modules/webbrowser/cmake/webbrowser_helpers.cmake
 @@ -58,63 +58,22 @@ function(run_cef_platform_config cef_root cef_target module_path)
@@ -240,7 +240,7 @@ index 811d2f4..1c26ecb 100644
  
  function(run_cef_windows_config CEF_TARGET CEF_ROOT MODULE_PATH)
 diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
-index 3963077..92ee3b1 100644
+index 3963077025..92ee3b1532 100644
 --- a/modules/webbrowser/src/cefhost.cpp
 +++ b/modules/webbrowser/src/cefhost.cpp
 @@ -31,6 +31,9 @@
@@ -318,7 +318,7 @@ index 3963077..92ee3b1 100644
  
  void CefHost::doMessageLoopWork() {
 diff --git a/modules/webbrowser/webbrowsermodule.cpp b/modules/webbrowser/webbrowsermodule.cpp
-index d1b3cf2..e73d9d5 100644
+index 6ebaf95a17..5f037bc28d 100644
 --- a/modules/webbrowser/webbrowsermodule.cpp
 +++ b/modules/webbrowser/webbrowsermodule.cpp
 @@ -81,13 +81,22 @@ namespace {
@@ -345,6 +345,3 @@ index d1b3cf2..e73d9d5 100644
          if (!std::filesystem::is_regular_file(execLocation)) {
              LERROR(std::format(
                  "Could not find web helper executable at location: {}", execLocation
--- 
-2.54.0 (Apple Git-157)
-

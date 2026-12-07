@@ -1,6 +1,8 @@
---- a/src/window.cpp	2026-11-13 16:42:58
-+++ b/src/window.cpp	2026-11-14 13:01:25
-@@ -606,6 +606,15 @@
+diff --git a/src/window.cpp b/src/window.cpp
+index 8a78aaeb..b38bf30f 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -612,6 +612,15 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
          glfwWindowHint(GLFW_BLUE_BITS, currentMode->blueBits);
      }
  
@@ -16,7 +18,7 @@
      {
          ZoneScopedN("glfwCreateWindow");
          _windowHandle = glfwCreateWindow(
-@@ -615,6 +624,8 @@
+@@ -621,6 +630,8 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
              mon,
              share
          );
@@ -25,8 +27,8 @@
          glfwSetWindowUserPointer(_windowHandle, this);
          if (_windowHandle == nullptr) {
              throw Err(8000, "Error opening GLFW window");
-@@ -739,6 +750,22 @@
-                 win->_hasFocus = (state == GLFW_TRUE);
+@@ -703,6 +714,22 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
+                 win->setFramebufferResolution(glm::ivec2(width, height));
              }
          );
 +
@@ -47,10 +49,10 @@
 +        }
      }
  
-     const std::string title = std::format(
-@@ -1008,6 +1035,17 @@
- 
-         _pendingFramebufferRes = std::nullopt;
+     // The focus has to be tracked for fullscreen windows as well
+@@ -992,6 +1019,17 @@ void Window::updateResolutions() {
+         }
+ #endif // SGCT_HAS_NDI
      }
 +
 +    // The framebuffer-to-window scale was computed once, at creation. A window created on

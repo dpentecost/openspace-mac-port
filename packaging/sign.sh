@@ -5,6 +5,8 @@
 #   the Air:   sign.sh <folder with the apps> "<Developer ID Application: ...>" --timestamp
 # (sign-and-notarise.sh calls it so), so the Air runs exactly what the Mini tested.
 # It holds no identity, Team ID or password, and reads no keychain item itself.
+# ENT_MAP: the entitlement map in packaging/entitlements/ (default map.txt). P7 step 10:
+# ENT_MAP=map-no-dlv.txt signs without disable-library-validation (the Air's Developer ID test).
 #
 # Order: loose libraries; node; each framework's Versions/A (CEF's own libraries first);
 # the Qt plugins; the five CEF helpers; OpenSpace and OpenSpaceLauncher; the app; the two
@@ -15,13 +17,15 @@ DIR=$(cd "${1:?usage: sign.sh <folder with the apps> <identity> [--timestamp]}" 
 ID=${2:?identity: - for ad hoc, or the Developer ID name}
 TS=()
 [ "${3:-}" = --timestamp ] && TS=(--timestamp)
-ENT="$HERE/entitlements"
+ENT="$HERE/entitlements"; MAP="$ENT/${ENT_MAP:-map.txt}"
+[ -f "$MAP" ] || { echo "no entitlement map $MAP" >&2; exit 1; }
+echo "entitlement map: $(basename "$MAP")"
 APP="$DIR/OpenSpace.app"; C="$APP/Contents"
 [ -d "$APP" ] || { echo "no OpenSpace.app in $DIR" >&2; exit 1; }
 [ "$ID" = - ] && [ -n "${TS[*]+x}" ] && { echo "--timestamp needs a real identity" >&2; exit 1; }
 
 ent_for() {  # ent_for <path relative to DIR>: the entitlements file, or nothing
-  awk -F'\t' -v p="$1" '!/^#/ && NF == 2 && $1 == p {print $2; exit}' "$ENT/map.txt"
+  awk -F'\t' -v p="$1" '!/^#/ && NF == 2 && $1 == p {print $2; exit}' "$MAP"
 }
 n=0
 sign() {  # sign <path>

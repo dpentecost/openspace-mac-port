@@ -1,23 +1,23 @@
-From 4c0e087aea652f89de7e57489f3b68c69020335b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: osmac <osmac@localhost>
 Date: Fri, 13 Nov 2026 16:37:37 -0500
-Subject: [PATCH] WebGui on macOS: Node.js for darwin-arm64, no CEF link
+Subject: [PATCH 20/35] WebGui on macOS: Node.js for darwin-arm64, no CEF link
  without CEF
 
 nodejs_support.cmake downloaded the Linux build of Node on every UNIX. Apple now gets
 node-v<version>-darwin-arm64.tar.gz, checked against the SHA-256 from nodejs.org's
-SHASUMS256.txt for 22.15.0; OPENSPACE_NODEJS_ARCHIVE may name a local copy instead of
+SHASUMS256.txt for 22.23.5; OPENSPACE_NODEJS_ARCHIVE may name a local copy instead of
 downloading. The module's code does not use CEF, so it links the CEF libraries only when
 the WebBrowser module made them. webgui.asset touches the CefWebGui properties only
 when that module exists, which removes two errors from every start without it.
 ---
  data/assets/util/webgui.asset             | 14 ++++++----
- modules/webgui/CMakeLists.txt             |  5 +++-
+ modules/webgui/CMakeLists.txt             |  7 +++--
  modules/webgui/cmake/nodejs_support.cmake | 34 ++++++++++++++++++++---
- 3 files changed, 43 insertions(+), 10 deletions(-)
+ 3 files changed, 44 insertions(+), 11 deletions(-)
 
 diff --git a/data/assets/util/webgui.asset b/data/assets/util/webgui.asset
-index 4958ff3..9bda221 100644
+index f6366cc325..9c22f1a772 100644
 --- a/data/assets/util/webgui.asset
 +++ b/data/assets/util/webgui.asset
 @@ -88,7 +88,9 @@ asset.onInitialize(function()
@@ -49,9 +49,18 @@ index 4958ff3..9bda221 100644
  
  asset.onDeinitialize(function()
 diff --git a/modules/webgui/CMakeLists.txt b/modules/webgui/CMakeLists.txt
-index 422d1dc..b562657 100644
+index 422d1dcccd..9744dd2775 100644
 --- a/modules/webgui/CMakeLists.txt
 +++ b/modules/webgui/CMakeLists.txt
+@@ -40,7 +40,7 @@ set(SOURCE_FILES
+ )
+ source_group("Source Files" FILES ${SOURCE_FILES})
+ 
+-DownloadNodeJs("22.15.0" "${CMAKE_CURRENT_SOURCE_DIR}/ext/nodejs")
++DownloadNodeJs("22.23.5" "${CMAKE_CURRENT_SOURCE_DIR}/ext/nodejs")
+ 
+ create_new_module(
+   WebGui
 @@ -48,4 +48,7 @@ create_new_module(
    ${HEADER_FILES} ${SOURCE_FILES}
  )
@@ -62,7 +71,7 @@ index 422d1dc..b562657 100644
 +  set_modules_dependency_on_cef_libraries(${webgui_module})
 +endif ()
 diff --git a/modules/webgui/cmake/nodejs_support.cmake b/modules/webgui/cmake/nodejs_support.cmake
-index 067d9bc..35fd04a 100644
+index 067d9bc3fb..c3a5490e87 100644
 --- a/modules/webgui/cmake/nodejs_support.cmake
 +++ b/modules/webgui/cmake/nodejs_support.cmake
 @@ -37,6 +37,15 @@ function(DownloadNodeJs version download_dir)
@@ -70,13 +79,13 @@ index 067d9bc..35fd04a 100644
        set(path "v${version}/win-x64/${filename}")
      endif ()
 +  elseif (APPLE)
-+    # Only arm64 is checked. The hash is from nodejs.org's SHASUMS256.txt for 22.15.0.
++    # Only arm64 is checked. The hash is from nodejs.org's SHASUMS256.txt for 22.23.5.
 +    set(basename "node-v${version}-darwin-arm64")
 +    set(filename "${basename}.tar.gz")
 +    set(path "v${version}/${filename}")
-+    if ("${version}" STREQUAL "22.15.0")
++    if ("${version}" STREQUAL "22.23.5")
 +      set(expected_hash
-+        "SHA256=92eb58f54d172ed9dee320b8450f1390db629d4262c936d5c074b25a110fed02")
++        "SHA256=e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d")
 +    endif ()
    elseif (UNIX)
      if (CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
@@ -118,6 +127,3 @@ index 067d9bc..35fd04a 100644
      message(STATUS "Extracting Node.js: ${NODEJS_DOWNLOAD_PATH} in ${download_dir}")
      execute_process(
        COMMAND tar xf ${NODEJS_DOWNLOAD_PATH}
--- 
-2.54.0 (Apple Git-157)
-

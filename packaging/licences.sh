@@ -19,6 +19,8 @@ NODE_TGZ="$WORK/build/vcpkg-assets/$(awk '$2 ~ /^node-v.*-darwin-arm64.tar.gz$/ 
 L="$APP/Contents/Resources/LICENSES"
 rm -rf "$L"; mkdir -p "$L"
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+# the release this build is published as: v<CFBundleVersion>, e.g. v0.6.0.248 (P6 review B3)
+TAG="v$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")"
 
 put() {  # put <component> <file> [<name>]
   mkdir -p "$L/$1"; cp "$2" "$L/$1/${3:-$(basename "$2")}"
@@ -54,7 +56,7 @@ put mpv "$WORK/src/mpv/Copyright"; put mpv "$WORK/src/mpv/LICENSE.LGPL"
 put libplacebo "$WORK/src/libplacebo/LICENSE"
 vcpkg_copyrights mpv-libraries "$MD"
 cat "$WORK/logs/ffmpeg-license.txt" > "$L/mpv-libraries/ffmpeg-configure-license.txt" 2>/dev/null || true
-put openspace-mac-port "$REPO/packaging/SWITCHES.md"
+put openspace-mac-port "$REPO/LICENSE"; put openspace-mac-port "$REPO/packaging/SWITCHES.md"
 
 # --- LICENSES.md ---
 ver() { git -C "$1" describe --tags --always 2>/dev/null || echo "?"; }
@@ -62,11 +64,14 @@ cat > "$APP/Contents/Resources/LICENSES.md" <<EOF
 # OpenSpace for macOS (unofficial port): licences and notices
 
 This app is an **unofficial macOS port** of OpenSpace (https://www.openspaceproject.com),
-upstream commit \`$OPENSPACE_REF\`, port commit \`$COMMIT\`. The full texts are in the
+upstream commit \`$OPENSPACE_REF\`, port release \`$TAG\` (port commit \`$COMMIT\`).
+The port's own patches, scripts and packaging are MIT-licensed (\`LICENSES/openspace-mac-port/LICENSE\`).
+The full texts are in the
 \`LICENSES\` folder beside this file, one folder per component.
 
 | Component | Version | Licence | Texts |
 |---|---|---|---|
+| The macOS port's own patches, scripts and packaging | \`$TAG\` | MIT | \`openspace-mac-port/\` |
 | OpenSpace | upstream \`${OPENSPACE_REF:0:10}\` + the port's patches | MIT (and its own third-party notices) | \`openspace/\` |
 | hn-88's OpenSpace-compat (fp64 emulation) | \`${COMPAT_REF:0:10}\` | MIT (OpenSpace's licence header in the files it adds) | \`openspace/\` |
 | The libraries built into OpenSpace (vcpkg ports: GDAL, curl, OpenSSL, PROJ, …) | per port | per port | \`openspace-vcpkg-ports/\` |
@@ -106,7 +111,7 @@ from the original providers. That data keeps its own terms:
   re-sign the app ad hoc so macOS runs it: \`codesign --force --deep --sign - OpenSpace.app\`.
 - **The exact sources:** the pinned commits (\`pins.env\`), the vcpkg port versions, and the
   port's own patches and build scripts are at **https://github.com/dpentecost/openspace-mac-port**,
-  in the release for this build (port commit \`$COMMIT\`), with an archive of the exact
+  in the release tagged **\`$TAG\`** (port commit \`$COMMIT\`), with an archive of the exact
   sources of the LGPL libraries attached to that release.
   Qt 6.11.1's source is also at https://download.qt.io/archive/qt/6.11/6.11.1/.
 
