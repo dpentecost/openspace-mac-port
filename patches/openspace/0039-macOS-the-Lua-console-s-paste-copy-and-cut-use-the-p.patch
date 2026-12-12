@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 8 Dec 2026 21:50:41 -0500
+Subject: [PATCH 39/41] macOS: the Lua console's paste, copy and cut use the
+ pasteboard and Cmd
+
+clipboardText() and setClipboardText() used xclip on every system but Windows. macOS has
+no xclip, so paste returned an empty string and copy went nowhere, with no error shown.
+On Apple they now use /usr/bin/pbpaste and /usr/bin/pbcopy through the same popen route,
+with LANG=en_US.UTF-8 set for the command: an app started from the Finder has no LANG,
+and pbpaste would re-encode non-ASCII text. The text goes to pbcopy's standard input,
+never into the command.
+
+The console bound paste, copy and cut to Control only. On Apple it also binds Cmd-V,
+Cmd-C and Cmd-X (KeyModifier::Super); the Control bindings are unchanged. GLFW on macOS
+also sends the character of a Cmd shortcut (Cmd-V gives a 'v' with the Super modifier),
+so the console ignores characters typed with Cmd held.
+
+Upstream would take this as it is: it is OpenSpace's bug on every Mac.
+---
+ src/misc/clipboard.cpp       | 28 ++++++++++++++++++++++++++--
+ src/rendering/luaconsole.cpp | 30 ++++++++++++++++++++++++++++++
+ 2 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/misc/clipboard.cpp b/src/misc/clipboard.cpp
+index 9313f4a..4d109d9 100644
+--- a/src/misc/clipboard.cpp
++++ b/src/misc/clipboard.cpp
+@@ -27,6 +27,7 @@
+ #include <openspace/misc/defer.h>
+ #include <openspace/misc/exception.h>
+ #include <openspace/format.h>
++#include <algorithm>
+ #include <cstring>
+ #include <memory>
+ 
+@@ -101,7 +102,17 @@ std::string clipboardText([[maybe_unused]] SelectionArea selectionArea) {
+ 
+     text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+     return text;
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    // macOS has a single general pasteboard and no xclip. pbpaste prints it as plain
++    // text in the locale's encoding, so the command is given a UTF-8 locale: an app
++    // started from the Finder has no LANG, and non-ASCII text would be re-encoded
++    std::string text;
++    if (exec("LANG=en_US.UTF-8 /usr/bin/pbpaste -Prefer txt", text)) {
++        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
++        return text;
++    }
++    return "";
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+     std::string_view s = [](SelectionArea selection) {
+         switch (selection) {
+             case SelectionArea::Clipboard: return "clipboard";
+@@ -195,7 +206,20 @@ void setClipboardText(std::string_view text, [[maybe_unused]] SelectionArea sele
+         GlobalFree(hData);
+         throw RuntimeError("Error setting text to clipboard", "Clipboard");
+     }
+-#else // ^^^^ WIN32 // !WIN32 vvvv
++#elif defined(__APPLE__) // ^^^^ WIN32 // __APPLE__ vvvv
++    // As for xclip below, the text goes to pbcopy's standard input, never into the
++    // command. The UTF-8 locale keeps non-ASCII text as it is
++    FILE* pipe = popen("LANG=en_US.UTF-8 /usr/bin/pbcopy", "w");
++    if (!pipe) {
++        throw RuntimeError("Error setting text to clipboard", "Clipboard");
++    }
++
++    const size_t nWritten = fwrite(text.data(), sizeof(char), text.size(), pipe);
++    const int status = pclose(pipe);
++    if (nWritten != text.size() || status != 0) {
++        throw RuntimeError("Error setting text to clipboard", "Clipboard");
++    }
++#else // ^^^^ __APPLE__ // !WIN32 && !__APPLE__ vvvv
+     std::string_view s = [](SelectionArea selection) {
+         switch (selection) {
+             case SelectionArea::Clipboard: return "clipboard";
+diff --git a/src/rendering/luaconsole.cpp b/src/rendering/luaconsole.cpp
+index 9909113..eec830d 100644
+--- a/src/rendering/luaconsole.cpp
++++ b/src/rendering/luaconsole.cpp
+@@ -399,6 +399,14 @@ void LuaConsole::charCallback(unsigned int codepoint,
+         return;
+     }
+ 
++#ifdef __APPLE__
++    // On macOS, GLFW also sends the characters of Cmd shortcuts (Cmd-V gives a 'v' with
++    // the Super modifier). They are shortcuts, not text
++    if (hasKeyModifier(modifier, KeyModifier::Super)) {
++        return;
++    }
++#endif // __APPLE__
++
+ #ifndef WIN32
+     const bool modifierControl = (modifier == KeyModifier::Control);
+ 
+@@ -774,6 +782,28 @@ void LuaConsole::registerKeyHandlers() {
+         }
+     );
+ 
++#ifdef __APPLE__
++    // On macOS, paste, copy and cut are Cmd-V, Cmd-C and Cmd-X. The Control bindings
++    // above stay as they are
++    registerKeyHandler(Key::V, KeyModifier::Super, [this]() {
++        addToCommand(sanitizeInput(clipboardText()));
++    });
++
++    registerKeyHandler(Key::C, KeyModifier::Super, [this]() {
++        setClipboardText(_commands[_activeCommand]);
++    });
++
++    registerKeyHandler(
++        Key::X,
++        KeyModifier::Super,
++        [this]() {
++            setClipboardText(_commands[_activeCommand]);
++            _commands[_activeCommand].clear();
++            _inputPosition = 0;
++        }
++    );
++#endif // __APPLE__
++
+     // Go to the previous JumpCharacter character
+     registerKeyHandler(
+         Key::Left,

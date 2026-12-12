@@ -1,0 +1,115 @@
+{
+  "version": 2,
+  "serveraddress": "localhost",
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "vsync": false,
+      "windows": [
+        {
+          "name": "Dome",
+          "fullscreen": true,
+          "stereo": "none",
+          "size": {
+            "x": 1080,
+            "y": 1080
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "FisheyeProjection",
+                "fov": 180.0,
+                "quality": "1k",
+                "orientation": {
+                  "pitch": -20.0,
+                  "yaw": 0.0,
+                  "roll": 0.0
+                },
+                "background": {
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0,
+                  "a": 1.0
+                }
+              }
+            }
+          ],
+          "res": {
+            "x": 2048,
+            "y": 2048
+          },
+          "letterbox": true,
+          "monitor": 1,
+          "draw2d": false,
+          "id": 0
+        },
+        {
+          "id": 1,
+          "name": "OpenSpace",
+          "tags": [
+            "GUI"
+          ],
+          "fullscreen": false,
+          "monitor": 0,
+          "draw3d": false,
+          "blitwindowid": 0,
+          "stereo": "none",
+          "size": {
+            "x": 1280,
+            "y": 720
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "PlanarProjection",
+                "fov": {
+                  "hfov": 80.0,
+                  "vfov": 50.534015846724
+                },
+                "orientation": {
+                  "yaw": 0.0,
+                  "pitch": 0.0,
+                  "roll": 0.0
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.06,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port (P7e): the GUI over a copy of the dome picture on the main display; the clean 2048x2048 dome, full screen, on the second display. No Syphon.",
+    "license": "MIT License",
+    "name": "Dome with GUI",
+    "version": "1.0"
+  }
+}

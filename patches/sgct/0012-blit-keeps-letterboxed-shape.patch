@@ -1,0 +1,47 @@
+SGCT: the copy of a letterboxed window (blitwindowid) keeps its shape (OpenSpace Mac port, P7e).
+
+Why: a window with "blitwindowid" shows another window's picture, stretched over its whole
+viewport. In the port's dome-gui.json the GUI window on the main display shows the square dome
+master of the window on the second display, so in a wide window the dome was an oval.
+
+What changes: if the copied window has "letterbox" (patch 0009), its picture is drawn in the
+largest centred rectangle of its own aspect ratio inside the viewport, black around it. Copies
+of other windows, and the copied window's own drawing, are unchanged.
+
+Upstream would: the same, with the letterbox option.
+
+diff --git a/src/window.cpp b/src/window.cpp
+index 6632657..64d9247 100644
+--- a/src/window.cpp
++++ b/src/window.cpp
+@@ -2201,9 +2201,30 @@ void Window::blitWindowViewport(const Window& prevWindow, const Viewport& viewpo
+     }(mode);
+     glBindTextureUnit(0, tex);
+ 
++    // A letterboxed window's picture keeps its shape in the copy, too: it is drawn in the
++    // largest centred rectangle of its own aspect ratio inside this viewport. The rest was
++    // cleared to black above
++    if (prevWindow._letterbox) {
++        std::array<GLint, 4> vp = {};
++        glGetIntegerv(GL_VIEWPORT, vp.data());
++        const glm::ivec2 src = prevWindow._framebufferRes;
++        const double aspect = static_cast<double>(src.x) / src.y;
++        int w = vp[2];
++        int h = static_cast<int>(std::lround(w / aspect));
++        if (h > vp[3]) {
++            h = vp[3];
++            w = static_cast<int>(std::lround(h * aspect));
++        }
++        glViewport(vp[0] + (vp[2] - w) / 2, vp[1] + (vp[3] - h) / 2, w, h);
++    }
++
+     _overlay.bind();
+     renderScreenQuad();
+     ShaderProgram::unbind();
++
++    if (prevWindow._letterbox) {
++        viewport.setupViewport(mode);
++    }
+ }
+ 
+ void Window::createVBOs() {

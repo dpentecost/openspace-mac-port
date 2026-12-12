@@ -1,0 +1,119 @@
+{
+  "version": 2,
+  "serveraddress": "localhost",
+  "nodes": [
+    {
+      "address": "localhost",
+      "port": 20401,
+      "vsync": false,
+      "windows": [
+        {
+          "name": "Dome",
+          "fullscreen": false,
+          "stereo": "none",
+          "pos": {
+            "x": 50,
+            "y": 50
+          },
+          "size": {
+            "x": 512,
+            "y": 512
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "FisheyeProjection",
+                "fov": 180.0,
+                "quality": "2k",
+                "orientation": {
+                  "pitch": -20.0,
+                  "yaw": 0.0,
+                  "roll": 0.0
+                },
+                "background": {
+                  "r": 0.0,
+                  "g": 0.0,
+                  "b": 0.0,
+                  "a": 1.0
+                }
+              }
+            }
+          ],
+          "res": {
+            "x": 4096,
+            "y": 4096
+          },
+          "letterbox": true,
+          "id": 0,
+          "draw2d": false
+        },
+        {
+          "id": 1,
+          "name": "OpenSpace",
+          "tags": [
+            "GUI"
+          ],
+          "fullscreen": false,
+          "monitor": 0,
+          "draw3d": false,
+          "blitwindowid": 0,
+          "stereo": "none",
+          "size": {
+            "x": 1280,
+            "y": 720
+          },
+          "viewports": [
+            {
+              "pos": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "size": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "projection": {
+                "type": "PlanarProjection",
+                "fov": {
+                  "hfov": 80.0,
+                  "vfov": 50.534015846724
+                },
+                "orientation": {
+                  "yaw": 0.0,
+                  "pitch": 0.0,
+                  "roll": 0.0
+                }
+              }
+            }
+          ],
+          "takescreenshot": false
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "eyeseparation": 0.06,
+      "pos": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      }
+    }
+  ],
+  "meta": {
+    "author": "OpenSpace Team",
+    "description": "OpenSpace Mac port (P7e): fisheye_4096_2k_render.json with the GUI in a window of its own, over a copy of the dome. The 4096x4096 master is clean.",
+    "license": "MIT License",
+    "name": "4096 render with GUI",
+    "version": "1.0"
+  }
+}

@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 8 Dec 2026 22:06:02 -0500
+Subject: [PATCH 40/41] macOS: the Lua console is laid out in framebuffer
+ pixels, so its text is 14 points
+
+The console made its fonts at 14 and 11 times the OS content scale (2 on a Retina
+screen), and laid them out in currentSubwindowSize() / dpiScaling(). On macOS the window
+size is in points, so that frame was half the window, while the default font renderer
+drew in the window's points: the entry line was 28 points, drawn below the console's
+own background, on a Retina screen. On Windows the window size is in pixels and the
+pixel scale is 1, so the same code is right there.
+
+The console now works as the loading screen does: its frame is the window's size times
+its pixel scale (framebuffer pixels), the fonts are 14 and 11 times the content scale,
+and the default renderer's frame is set to that while the console draws, then put back
+(RenderEngine::fontResolution). currentHeight() is returned in window units, where the
+dashboard uses it. The fonts are made again when the content scale changes, so a window
+moved between a Retina screen and a 1x screen keeps 14-point text, rasterised at the
+screen's own resolution. On Windows nothing changes.
+
+Upstream would take this: it is OpenSpace's bug on every Mac with a Retina screen.
+---
+ include/openspace/rendering/luaconsole.h |  3 ++
+ src/rendering/luaconsole.cpp             | 47 +++++++++++++++++++++---
+ 2 files changed, 44 insertions(+), 6 deletions(-)
+
+diff --git a/include/openspace/rendering/luaconsole.h b/include/openspace/rendering/luaconsole.h
+index 8c5bd3b..a9e2ada 100644
+--- a/include/openspace/rendering/luaconsole.h
++++ b/include/openspace/rendering/luaconsole.h
+@@ -127,6 +127,9 @@ private:
+ 
+     std::shared_ptr<fontrendering::Font> _font;
+     std::shared_ptr<fontrendering::Font> _historyFont;
++    // The OS content scale the fonts were made for; they are made again when it changes,
++    // for example when the window moves between a Retina screen and a 1x screen
++    float _fontScaling = 0.f;
+ };
+ 
+ } // namespace openspace
+diff --git a/src/rendering/luaconsole.cpp b/src/rendering/luaconsole.cpp
+index eec830d..008a5fe 100644
+--- a/src/rendering/luaconsole.cpp
++++ b/src/rendering/luaconsole.cpp
+@@ -33,12 +33,14 @@
+ #include <openspace/font/fontrenderer.h>
+ #include <openspace/logging/logmanager.h>
+ #include <openspace/misc/clipboard.h>
++#include <openspace/misc/defer.h>
+ #include <openspace/misc/exception.h>
+ #include <openspace/misc/profiling.h>
+ #include <openspace/misc/stringhelper.h>
+ #include <openspace/network/astrocast.h>
+ #include <openspace/opengl/gl.h>
+ #include <openspace/rendering/helper.h>
++#include <openspace/rendering/renderengine.h>
+ #include <openspace/scripting/scriptengine.h>
+ #include <algorithm>
+ #include <cmath>
+@@ -152,6 +154,16 @@ namespace {
+         }
+     };
+ 
++    // The console is laid out in framebuffer pixels, as the loading screen is: the
++    // window's size (in points on macOS, where a Retina screen has 2 pixels per point)
++    // times its pixel scale. Its fonts are made at their point size times the OS content
++    // scale, so they are drawn at 14 and 11 points and rasterised at the screen's own
++    // resolution. On Windows the window size is in pixels and the scale is 1
++    glm::vec2 consoleResolution() {
++        return glm::vec2(global::windowDelegate->currentSubwindowSize()) *
++            global::windowDelegate->dpiScaling();
++    }
++
+     std::string sanitizeInput(std::string str) {
+         // Remove carriage returns
+         str.erase(std::remove(str.begin(), str.end(), '\r'), str.end());
+@@ -251,6 +263,7 @@ void LuaConsole::initialize() {
+     _activeCommand = _commands.size() - 1;
+ 
+     const float dpi = global::windowDelegate->osDpiScaling();
++    _fontScaling = dpi;
+ 
+     _font = global::fontManager->font(
+         FontName,
+@@ -450,13 +463,27 @@ void LuaConsole::update() {
+     // bounding box for that text would be
+     using namespace fontrendering;
+ 
++    const float dpi = global::windowDelegate->osDpiScaling();
++    if (dpi != _fontScaling) {
++        _fontScaling = dpi;
++        _font = global::fontManager->font(
++            FontName,
++            EntryFontSize * dpi,
++            fontrendering::FontManager::Outline::No
++        );
++        _historyFont = global::fontManager->font(
++            FontName,
++            HistoryFontSize * dpi,
++            fontrendering::FontManager::Outline::No
++        );
++    }
++
+     const float height =
+         _historyFont->height() *
+         (std::min(static_cast<int>(_commandsHistory.size()), _historyLength.value()) + 1);
+ 
+     // Update the full height and the target height.
+     // Add the height of the entry line and space for a separator
+-    const float dpi = global::windowDelegate->osDpiScaling();
+     _fullHeight = (height + EntryFontSize * dpi + SeparatorSpace);
+     _targetHeight = _isVisible ? _fullHeight : 0;
+ 
+@@ -467,7 +494,7 @@ void LuaConsole::update() {
+ 
+     // Update the current height.
+     // The current height is the offset that is used to slide the console in from the top
+-    const glm::ivec2 res = global::windowDelegate->currentSubwindowSize();
++    const glm::ivec2 res = consoleResolution();
+     const glm::vec2 dpiScaling = global::windowDelegate->dpiScaling();
+     const double dHeight = (_targetHeight - _currentHeight) *
+         std::pow(0.98, 1.0 / (ConsoleOpenSpeed / dpiScaling.y * frametime));
+@@ -491,9 +518,16 @@ void LuaConsole::render() {
+     }
+ 
+     const glm::vec2 dpiScaling = global::windowDelegate->dpiScaling();
+-    const glm::ivec2 res =
+-        glm::vec2(global::windowDelegate->currentSubwindowSize()) / dpiScaling;
+-
++    const glm::ivec2 res = consoleResolution();
++
++    // The text is drawn in the console's pixel frame; the default renderer's own frame
++    // (RenderEngine::fontResolution, used by the dashboard) is put back afterwards
++    FontRenderer::defaultRenderer().setFramebufferSize(res);
++    defer {
++        FontRenderer::defaultRenderer().setFramebufferSize(
++            global::renderEngine->fontResolution()
++        );
++    };
+ 
+     // Render background
+     glDisable(GL_CULL_FACE);
+@@ -714,7 +748,8 @@ void LuaConsole::render() {
+ }
+ 
+ float LuaConsole::currentHeight() const {
+-    return _currentHeight;
++    // In the default font renderer's frame (window units), where the dashboard uses it
++    return _currentHeight / global::windowDelegate->dpiScaling().y;
+ }
+ 
+ void LuaConsole::setCommandInputButton(Key key) {

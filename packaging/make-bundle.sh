@@ -32,9 +32,9 @@ LAUNCHER="${LAUNCHER:-$WORK/build/openspace-launcher-product/OpenSpaceLauncher}"
 BUNDLE_ID="${BUNDLE_ID:-com.davidpentecost.openspace-mac}"   # D4 (Dave, 2 Dec, on the consultant's suggestion)
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
 OSCOMMIT=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)
-VERSION="0.7.0"
+VERSION="0.7.1"
 
-grep -q '^openspace-product ' "$SRC/bin/OpenSpace.build" || {
+grep -qE '^openspace-(product|gui) ' "$SRC/bin/OpenSpace.build" || {
   echo "$SRC/bin/OpenSpace is not a product build ($(cat "$SRC/bin/OpenSpace.build"))" >&2; exit 1; }
 for f in "$SRC/bin/OpenSpace" "$SRC/bin/Frameworks/Chromium Embedded Framework.framework" \
          "$MESA/lib/libEGL.1.dylib" "$MESA/lib/libvulkan_kosmickrisp.dylib" \
@@ -85,15 +85,26 @@ cp "$SRC/modules/webgui/ext/nodejs/version.txt" "$BASE/modules/webgui/ext/nodejs
 ln -s ../../../../../../MacOS/node "$BASE/modules/webgui/ext/nodejs/node"
 [ -x "$BASE/modules/webgui/ext/nodejs/node" ] || { echo "node symlink does not resolve" >&2; exit 1; }
 cp "$REPO/packaging/SWITCHES.md" "$RES/SWITCHES.txt"
-cp "$REPO/packaging/open-ui.sh" "$RES/open-ui.sh"; chmod +x "$RES/open-ui.sh"
+# P7e: a build with the in-window GUI (openspace-gui) doesn't open the control page in Safari:
+# without open-ui.sh, the launcher (patch 0036) and the start apps skip it
+if grep -q '^openspace-gui ' "$SRC/bin/OpenSpace.build"; then
+  GUI=1; DOME_CONFIG=dome-gui.json
+else
+  GUI=0; DOME_CONFIG=dome-preview.json
+  cp "$REPO/packaging/open-ui.sh" "$RES/open-ui.sh"; chmod +x "$RES/open-ui.sh"
+fi
 # the shipped profiles (step 7; packaging/make-profiles.py) and window configs: read-only
 # inside the bundle and without the window editor's "generator" stamp, so its Edit is greyed.
 # The live dome is the Syphon-only config: the shared build has no NDI (D1)
 cp "$REPO"/packaging/profiles/*.profile "$BASE/data/profiles/"
-for c in authoring dome-preview fisheye_2048_1k_p20_lg_syphon fisheye_4096_2k_render; do
+# In a GUI build (P7e), the Syphon and render configs have the GUI in a window of its own, so
+# it is never in the dome picture
+if [ "$GUI" = 1 ]; then CONFIGS="authoring dome-preview dome-gui dome-gui-syphon render-4096-gui"
+else CONFIGS="authoring dome-preview fisheye_2048_1k_p20_lg_syphon fisheye_4096_2k_render"; fi
+for c in $CONFIGS; do
   cp "$REPO/configs/$c.json" "$BASE/config/$c.json"
 done
-if grep -l '"generator"' "$BASE"/config/*.json "$BASE"/config/*/*.json 2>/dev/null | grep -E 'authoring|dome-preview|lg_syphon|4096_2k_render'; then
+if grep -l '"generator"' "$BASE"/config/*.json "$BASE"/config/*/*.json 2>/dev/null | grep -E 'authoring|dome-preview|dome-gui|lg_syphon|4096_2k_render|render-4096'; then
   echo "a shipped config has a generator stamp (the window editor could save over it)" >&2; exit 1
 fi
 # the app icon, from OpenSpace's own PNG
@@ -247,7 +258,7 @@ PL
   plutil -lint "$A/Contents/Info.plist" >/dev/null
 }
 start_app "OpenSpace Desktop" desktop desktop authoring.json
-start_app "OpenSpace Dome" dome dome dome-preview.json
+start_app "OpenSpace Dome" dome dome "$DOME_CONFIG"
 
 # --- README and licences (step 8.1) ---------------------------------------------------------
 sed -e "s|@AIR_LINE@|${AIR_LINE:-}|" \

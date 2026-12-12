@@ -19,6 +19,7 @@
 #               build/openspace-product; vcpkg in build/vcpkg-{overlay,installed}-product with the
 #               triplet triplets/arm64-osx-floor.cmake, and OpenSpace itself, for MACOS_FLOOR;
 #               HANDOFF defaults to syphon (no NDI, D1). The developer build is untouched.
+#   EXTRA_ON    modules to turn on besides the port's (a trial build: P7d step 6)
 #   OS_TREE, VCPKG_TRIPLET, VCPKG_OVERLAY, VCPKG_INSTALLED   the parts PRODUCT=1 sets
 #   MIRROR=1    every source from the port's mirrors (P7 step 3, tools/p7/mirror.sh), never the
 #               network: git's URLs for the MIRROR_HOSTS (pins.env) are rewritten to
@@ -385,6 +386,8 @@ stage_openspace() {
     # Modules turned on by the port so far, set explicitly so that a build folder made with
     # an older OFF list (CMake keeps cached values) turns them on too
     local ON="WEBGUI AUDIO FITSFILEREADER GAIA VIDEO WEBBROWSER SKYBROWSER"
+    # EXTRA_ON: modules to turn on for a trial build only (P7d step 6: CEFWEBGUI); never the product's
+    for m in ${EXTRA_ON:-}; do OFF=" $OFF "; OFF="${OFF/ $m / }"; ON="$ON $m"; done
     for m in $OFF; do args+=("-DOPENSPACE_MODULE_${m}=OFF"); done
     for m in $ON; do args+=("-DOPENSPACE_MODULE_${m}=ON"); done
     [ -n "${HIGH_DEBUG:-}" ] && args+=("-DOPENSPACE_HIGH_DEBUG_MODE=$HIGH_DEBUG")

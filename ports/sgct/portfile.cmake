@@ -25,6 +25,7 @@ vcpkg_from_github(
     0009-window-letterbox.patch
     0010-window-keep-vertical-fov-default-size.patch
     0011-window-follows-backing-scale.patch
+    0012-blit-keeps-letterboxed-shape.patch
 )
 
 vcpkg_check_features(

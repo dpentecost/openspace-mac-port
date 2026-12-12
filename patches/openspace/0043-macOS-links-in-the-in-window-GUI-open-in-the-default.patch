@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 10 Dec 2026 11:56:15 -0500
+Subject: [PATCH] macOS: links in the in-window GUI open in the default browser
+
+DefaultBrowserLauncher::OnBeforePopup stops every popup of the embedded browser and opens its
+address in the default browser, but only on Windows. On macOS a button or link that opens a
+new page did nothing: the ShowComposer's and the Hub's "open in browser" buttons and the Help
+menu's links (Dave, 10 Dec). It now opens the address with Launch Services, for http and
+https only, so a page shown in OpenSpace can't open files or other applications.
+
+Upstream would take this: the CefWebGui module has the same gap on every Mac.
+---
+ .../webbrowser/src/defaultbrowserlauncher.cpp | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/modules/webbrowser/src/defaultbrowserlauncher.cpp b/modules/webbrowser/src/defaultbrowserlauncher.cpp
+index 1c2045e..610efbe 100644
+--- a/modules/webbrowser/src/defaultbrowserlauncher.cpp
++++ b/modules/webbrowser/src/defaultbrowserlauncher.cpp
+@@ -25,9 +25,12 @@
+ #include <modules/webbrowser/include/defaultbrowserlauncher.h>
+ 
+ #include <openspace/logging/logmanager.h>
++#include <string>
+ 
+ #ifdef WIN32
+ #include <shellapi.h>
++#elif defined(__APPLE__)
++#include <CoreServices/CoreServices.h>
+ #endif // WIN32
+ 
+ namespace openspace {
+@@ -46,6 +49,32 @@ bool DefaultBrowserLauncher::OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefF
+     std::string url = targetUrl.ToString();
+     LDEBUGC("DefaultBrowserLauncher", "Launching default browser: " + url);
+     ShellExecuteA(nullptr, nullptr, url.c_str(), nullptr, nullptr, SW_SHOW);
++#elif defined(__APPLE__)
++    // Only web pages. A page shown in OpenSpace must not be able to open files or other
++    // applications through their URL schemes
++    const std::string url = targetUrl.ToString();
++    if (!url.starts_with("http://") && !url.starts_with("https://")) {
++        LWARNINGC("DefaultBrowserLauncher", "Not opening, not a web page: " + url);
++        return true;
++    }
++    LDEBUGC("DefaultBrowserLauncher", "Launching default browser: " + url);
++    CFURLRef ref = CFURLCreateWithBytes(
++        kCFAllocatorDefault,
++        reinterpret_cast<const UInt8*>(url.data()),
++        static_cast<CFIndex>(url.size()),
++        kCFStringEncodingUTF8,
++        nullptr
++    );
++    const OSStatus status = ref ? LSOpenCFURLRef(ref, nullptr) : kLSUnknownErr;
++    if (ref) {
++        CFRelease(ref);
++    }
++    if (status != noErr) {
++        LERRORC(
++            "DefaultBrowserLauncher",
++            "Could not open " + url + " (" + std::to_string(status) + ")"
++        );
++    }
+ #endif // WIN32
+     return true;
+ }
+-- 
+2.54.0 (Apple Git-157)
+

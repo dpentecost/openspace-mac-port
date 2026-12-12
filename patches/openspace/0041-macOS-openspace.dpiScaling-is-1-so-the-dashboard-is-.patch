@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Tue, 8 Dec 2026 22:06:02 -0500
+Subject: [PATCH 41/41] macOS: openspace.dpiScaling() is 1, so the dashboard is
+ 10 points, not 20
+
+util/dpiscaling.asset multiplies the dashboard's font sizes and its start offset by
+openspace.dpiScaling(), the OS content scale, once at start-up. On macOS the dashboard is
+laid out in the window's points, which the system already draws at 2 pixels each on a
+Retina screen, so the dashboard was drawn at twice its size: 20 points instead of 10, and
+on every screen, as the scale was read on the screen the window opened on. On macOS the
+function now returns 1. The asset also scales CefWebGui's GuiScale by it; that module
+is not built by the port.
+
+openspace.systemCapabilities.os() reports "linux" on macOS, so the asset could not test
+for macOS itself.
+
+Upstream would take this: it is OpenSpace's bug on every Mac with a Retina screen.
+---
+ src/rendering/renderengine_lua.inl | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/rendering/renderengine_lua.inl b/src/rendering/renderengine_lua.inl
+index b9d6809..4fb3010 100644
+--- a/src/rendering/renderengine_lua.inl
++++ b/src/rendering/renderengine_lua.inl
+@@ -85,7 +85,16 @@ namespace {
+  * window, the first window.
+  */
+ [[codegen::luawrap]] float dpiScaling() {
++#ifdef __APPLE__
++    // On macOS, window sizes, and so the frame that on-screen text (the dashboard) is
++    // laid out in, are in points; the system already draws a point as 2 pixels on a
++    // Retina screen. Multiplying by the content scale as well drew the dashboard at
++    // twice its size (20 instead of 10 points), on every screen, since util/dpiscaling
++    // applies it once at start-up
++    return 1.f;
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
+     return global::windowDelegate->osDpiScaling();
++#endif // __APPLE__
+ }
+ 
+ } // namespace

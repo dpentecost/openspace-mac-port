@@ -14,13 +14,15 @@ This is an **unofficial port** of [OpenSpace](https://www.openspaceproject.com),
 |---|---|
 | **OpenSpace** | Opens the launcher: choose a profile and a window configuration, then Start. |
 | **OpenSpace Desktop** | Starts the desktop profile in a window, no launcher. |
-| **OpenSpace Dome** | Starts the dome profile in a fisheye dome preview, no launcher. |
+| **OpenSpace Dome** | Starts the dome profile, no launcher. With a second display attached, the dome is full screen there, with no menus or text, and the main display shows the controls over a copy of it. With one display, the controls and the dome share a window. |
 
 Keep the three apps together (for example, all in **Applications**). The two start apps look for `OpenSpace.app` beside them, then in **Applications**.
 
-When OpenSpace is running, its control page opens in Safari at http://localhost:4680. The first time, macOS asks whether the app may control Safari. If you say no, the page still opens, as a new tab.
+The controls are in the OpenSpace window. The same controls are also at http://localhost:4680 in a browser on this Mac while OpenSpace runs (**Help ▸ Open GUI in Browser**).
 
-**Quit** with Cmd-Q or Control-Q in the OpenSpace window, or from the control page.
+For the dome, **attach the second display before you start OpenSpace.**
+
+**Quit** with Cmd-Q or Control-Q in the OpenSpace window. With two windows, the red button closes only the window it is on, and OpenSpace keeps running.
 
 **Before an audience, run each show once.** On a new Mac, in a new user account, or after installing a new version, the graphics driver compiles each shader the first time it is needed and keeps it (`~/.cache/mesa_shader_cache`). So a view seen for the first time can hitch briefly (about 0.2 s). The second run is smooth.
 
@@ -37,8 +39,9 @@ When OpenSpace is running, its control page opens in Safari at http://localhost:
 |---|---|
 | `authoring.json` | A desktop window that opens centred at about 80% of the screen. Resize it, move it to another display or make it full screen with the green button: the picture keeps its shape. |
 | `dome-preview.json` | A 2048×2048 fisheye master shown in a square window, on a second display when one is attached, otherwise on the main display. |
-| `fisheye_2048_1k_p20_lg_syphon.json` | The live dome: full screen on a second display, 2048×2048 master, tilted 20°, sent to Syphon. |
-| `fisheye_4096_2k_render.json` | Offline renders at 4096×4096. |
+| `dome-gui.json` | The live dome on two displays: a 2048×2048 dome, tilted 20°, full screen and clean on the second display; the controls over a copy of it on the main display. Needs two displays. |
+| `dome-gui-syphon.json` | The same, with the clean dome also sent to Syphon ("OpenSpace dome master"). |
+| `render-4096-gui.json` | Offline renders at 4096×4096. The controls have their own window and are not in the saved frames. |
 
 The shipped files are read-only. To change one, copy it into your own folder (below) under a new name.
 
@@ -67,6 +70,18 @@ OpenSpace 0.7 uses a newer SGCT, whose window configurations differ in two place
 
 `tools/p7/sgct-config-server.py` in the port's source repository makes both changes: `python3 sgct-config-server.py <file.json>`. The configurations inside the app are already converted.
 
+## Add-ons from OpenSpace Hub
+
+[OpenSpace Hub](https://hub.openspaceproject.com) has add-ons made by other users. **Assets are scripts, and run with the same access to your Mac as OpenSpace itself.** Use only those from people you trust.
+
+**The site's Connect to OpenSpace button doesn't work in Safari:** Safari doesn't let the site reach OpenSpace, and the button keeps spinning. Bring an asset in by hand. You don't need an account:
+
+1. on the item's page, click **Download**, and unzip the file if Safari hasn't;
+2. move the whole folder to `~/Library/Application Support/OpenSpace/user/data/assets/`;
+3. with OpenSpace running, drag the `.asset` file from that folder onto the OpenSpace window.
+
+It stays loaded until you quit. To have it every time, add it to a profile of your own in the launcher.
+
 ## Where your data lives
 
 Everything OpenSpace writes goes to **`~/Library/Application Support/OpenSpace/`**, never into the app: your profiles, window configurations, recordings and screenshots (`user/`), downloaded data (`sync/`), the map tile cache, caches, logs and settings. A `README.txt` there lists the folders. To start afresh, quit OpenSpace and move that folder to the Trash.
@@ -77,8 +92,7 @@ Everything OpenSpace writes goes to **`~/Library/Application Support/OpenSpace/`
 
 ## Known issues
 
-- **The Lua console** (the key below Esc, or **Show Console** on the control page) **doesn't accept paste.** Type the line instead. Its text is large, and it covers the on-screen information (date, time step, distance, frame rate).
-- **When the control page opens, Safari may cover the OpenSpace window.** Click the OpenSpace window to bring it back to the front.
+- **OpenSpace Hub doesn't open in a tab of the controls.** Its site doesn't allow it. In **User Panels**, use the button that opens it in the browser.
 
 ## Not included
 

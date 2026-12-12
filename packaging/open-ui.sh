@@ -5,9 +5,12 @@
 # permission the URL is opened with `open`, which needs none. Started by the launcher
 # (patch 0036) in a session of its own just before the show starts, and by the start apps.
 # It is never part of the show's process group, and exits once the UI is shown.
+# Safari is never brought to the front (P7d step 3): no `activate`, and `open -g` for the
+# fallback. Measured on macOS 27: Safari launched by AppleScript's `tell` stays behind
+# too, so no focus is handed back (reports/p7d/safari.md).
 URL="http://localhost:4680/"
 show_ui() {
-  /usr/bin/osascript - "$URL" >/dev/null 2>&1 <<'APPLESCRIPT' || /usr/bin/open -a Safari "$URL"
+  /usr/bin/osascript - "$URL" >/dev/null 2>&1 <<'APPLESCRIPT' || /usr/bin/open -g -a Safari "$URL"
 on run argv
   set theURL to item 1 of argv
   tell application "Safari"
@@ -17,14 +20,12 @@ on run argv
           set URL of t to theURL
           set current tab of w to t
           set index of w to 1
-          activate
           return
         end if
       end repeat
     end repeat
     if (count of windows) is 0 then make new document
     tell window 1 to set current tab to (make new tab with properties {URL:theURL})
-    activate
   end tell
 end run
 APPLESCRIPT

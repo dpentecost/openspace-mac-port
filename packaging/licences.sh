@@ -16,6 +16,18 @@ MD="$WORK/build/mpv-deps-product/arm64-osx-floor/share"
 QT="$WORK/build/qt/arm64-osx-dynamic/share"
 CEF=$(ls -d "$WORK"/build/openspace-product/modules/webbrowser/ext/cef/cef_binary_* | head -1)
 NODE_TGZ="$WORK/build/vcpkg-assets/$(awk '$2 ~ /^node-v.*-darwin-arm64.tar.gz$/ {print $1}' "$REPO/vcpkg-assets.txt")"
+# the versions in the table, read from the build and the pins, never typed (P7c: 0.7.0.337 shipped
+# Qt 6.12.0, Vulkan loader 1.4.370 and Node.js 22.23.5 under stale typed numbers)
+pinver() {  # pinver <VAR>: the "# vX.Y.Z" note on that pin's line in pins.env
+  local v; v=$(sed -nE "s/^$1=[0-9a-f]+ +# v([0-9][0-9.]*).*/\1/p" "$REPO/pins.env" | head -1)
+  [ -n "$v" ] || { echo "licences.sh: no version note on $1 in pins.env" >&2; exit 1; }; echo "$v"
+}
+QT_VER=$(sed -nE 's/.*"versionInfo": "([0-9.]+)(#[0-9]+)?".*/\1/p' "$QT/qtbase/vcpkg.spdx.json" | head -1)
+[ -n "$QT_VER" ] || { echo "licences.sh: no Qt version in $QT/qtbase/vcpkg.spdx.json" >&2; exit 1; }
+VULKAN_LOADER_VER=$(pinver VULKAN_LOADER_REF); MPV_VER=$(pinver MPV_REF); LIBPLACEBO_VER=$(pinver LIBPLACEBO_REF)
+NODE_VER=$(awk '$2 ~ /^node-v.*-darwin-arm64.tar.gz$/ {print $2}' "$REPO/vcpkg-assets.txt" | sed -nE 's/^node-v([0-9.]+)-darwin-arm64\.tar\.gz$/\1/p')
+CEF_VER=$(basename "$CEF" | sed -nE 's/^cef_binary_([0-9.]+)\+g[0-9a-f]+\+chromium-([0-9.]+)_macosarm64$/CEF \1, Chromium \2/p')
+[ -n "$NODE_VER" ] && [ -n "$CEF_VER" ] || { echo "licences.sh: no Node.js or CEF version" >&2; exit 1; }
 L="$APP/Contents/Resources/LICENSES"
 rm -rf "$L"; mkdir -p "$L"
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
@@ -78,13 +90,13 @@ The full texts are in the
 | GLFW | \`${GLFW_REF:0:10}\` | zlib | \`glfw/\` |
 | SGCT | \`${SGCT_REF:0:10}\` | BSD-3-Clause | \`sgct/\` |
 | Mesa (KosmicKrisp, Zink, EGL) | \`${MESA_REF:0:10}\` | MIT and others per file | \`mesa/\` |
-| Vulkan loader | 1.4.363 | Apache-2.0 | \`vulkan-loader/\` |
+| Vulkan loader | $VULKAN_LOADER_VER | Apache-2.0 | \`vulkan-loader/\` |
 | Syphon | \`${SYPHON_REF:0:10}\` | BSD-2-Clause | \`syphon/\` |
-| Chromium Embedded Framework / Chromium | CEF 127.3.5, Chromium 127.0.6533.120 | BSD-3-Clause, plus Chromium's credits | \`cef/\` |
-| Qt (launcher only) | 6.11.1 | **LGPL-3.0** (dynamic frameworks) | \`qt/\`, \`qt-libraries/\` |
-| Node.js (web UI server) | 22.15.0 | MIT, plus its bundled dependencies | \`nodejs/\` |
-| mpv (libmpv, video) | 0.42.0, built \`-Dgpl=false\` | **LGPL-2.1+** | \`mpv/\` |
-| libplacebo | 7.387.0 | **LGPL-2.1+** | \`libplacebo/\` |
+| Chromium Embedded Framework / Chromium | $CEF_VER | BSD-3-Clause, plus Chromium's credits | \`cef/\` |
+| Qt (launcher only) | $QT_VER | **LGPL-3.0** (dynamic frameworks) | \`qt/\`, \`qt-libraries/\` |
+| Node.js (web UI server) | $NODE_VER | MIT, plus its bundled dependencies | \`nodejs/\` |
+| mpv (libmpv, video) | $MPV_VER, built \`-Dgpl=false\` | **LGPL-2.1+** | \`mpv/\` |
+| libplacebo | $LIBPLACEBO_VER | **LGPL-2.1+** | \`libplacebo/\` |
 | FFmpeg (LGPL features only), libass, FreeType, FriBidi, HarfBuzz, … (inside libmpv) | per port | **LGPL-2.1+** and permissive | \`mpv-libraries/\` |
 
 ## Data
@@ -113,7 +125,7 @@ from the original providers. That data keeps its own terms:
   port's own patches and build scripts are at **https://github.com/dpentecost/openspace-mac-port**,
   in the release tagged **\`$TAG\`** (port commit \`$COMMIT\`), with an archive of the exact
   sources of the LGPL libraries attached to that release.
-  Qt 6.11.1's source is also at https://download.qt.io/archive/qt/6.11/6.11.1/.
+  Qt $QT_VER's source is also at https://download.qt.io/archive/qt/${QT_VER%.*}/$QT_VER/.
 
 ## NDI
 

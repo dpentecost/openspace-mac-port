@@ -1,11 +1,24 @@
-# OpenSpace for macOS (unofficial port): build sources
+# OpenSpace for macOS (unofficial port)
 
-The scripts, patches and build settings for an unofficial port of
-[OpenSpace](https://www.openspaceproject.com) to Apple silicon Macs. OpenSpace's OpenGL runs
-through Mesa's Zink and KosmicKrisp on Vulkan, on Metal. This repository is the source offer
-for the shared app (version 0.7.0.337, release tag `v0.7.0.337`, port commit `2b7d73b`). It is not the OpenSpace project.
+![OpenSpace on a Mac: the solar system in the OpenSpace window, with the controls](images/openspace-mac.png)
 
-Supported: macOS 26.4 or later, Apple silicon. Tested on macOS 26.6 (M2) and 27.0 (M5 Pro).
+## Welcome to OpenSpace Mac!
+
+This is an Apple Silicon version of OpenSpace, which was created under a NASA grant at the American Museum of Natural History's Hayden Planetarium.
+
+https://www.openspaceproject.com
+
+It was ported from the Windows version starting in November of 2026. It requires macOS 26.4+ and has been tested on M1, M2, M4, and M5 machines. You can find the built app release (DMG) at https://github.com/dpentecost/openspace-mac-port/releases/latest
+
+Download the DMG and double-click on it. The DMG contains 3 apps. OpenSpace is the launcher, which lets you choose a profile and a window configuration and then launch that. OpenSpace Desktop opens a standard rectangular view. OpenSpace Dome opens the circular fisheye view for planetarium projection. Drag all three into the application folder icon and open one of them from your applications folder.
+
+The UI of this Mac version reflects as much as possible the Windows version, and the tutorials at openspaceproject.com will help new users get up to speed.
+
+Any questions concerning this release should be directed to Dave Pentecost (dave.pentecost@gmail.com) or posted to the OpenSpace Slack channel under macOS. Bugs and other issues should be added to the issues page of this repository.
+
+## Build sources
+
+This repository is the source offer for the shared app (version 0.7.1.384, release tag `v0.7.1.384`, port commit `be44737`). It is not the OpenSpace project.
 
 ## What is here
 
@@ -16,7 +29,8 @@ Supported: macOS 26.4 or later, Apple silicon. Tested on macOS 26.6 (M2) and 27.
 | `ports/`, `triplets/`, `deps/` | vcpkg overlay ports, the macOS 26.4 floor triplet, and the manifests for libmpv's and the launcher's libraries |
 | `vcpkg-assets.txt` | the source archives vcpkg fetches, with their hashes |
 | `scripts/build-all.sh` | fetches the pinned sources, applies the patches, builds everything (`PRODUCT=1` for the shared app) |
-| `scripts/p6/clean-build.sh`, `scripts/p3a/build-syphon.sh`, `scripts/p5b/build-qt.sh` | the whole build from a clean clone; Syphon; Qt |
+| `scripts/p6/clean-build.sh`, `scripts/p3a/build-syphon.sh`, `scripts/p5b/build-qt.sh` | the whole build from a clean clone (without the in-window controls); Syphon; Qt |
+| `scripts/p7d/build-gui.sh` | OpenSpace with the controls in its window (the CefWebGui module), as the app is built since 0.7.1 |
 | `packaging/` | the bundle: `build-launcher.sh`, `make-bundle.sh`, `check-bundle.sh`, `licences.sh`, `sign.sh`, `sign-and-notarise.sh`, entitlements, profiles, start apps |
 | `configs/` | the window configs the app ships |
 | `tools/` | two small helpers `build-all.sh` builds |
@@ -27,10 +41,14 @@ Needs the Xcode command-line tools (not Xcode), the build tools named at the top
 `scripts/build-all.sh`, and about 60 GB of disk. A clean build takes about 30 minutes on an M5 Pro.
 
 ```bash
-scripts/p6/clean-build.sh <new folder>      # clones this repository there and runs every step below
+scripts/p6/clean-build.sh <new folder>      # clones this repository there and runs the steps below,
+                                            # without the in-window controls (0.7.0's form)
 ```
 
-The steps it runs, in order (all with `PRODUCT=1`):
+The steps, in order (all with `PRODUCT=1`). The shared app since 0.7.1 has the controls in
+its window; for it, run the two lines marked *0.7.1* as well (`build-gui.sh` needs the plain
+`openspace` stage first: it reuses its CEF download). The script's header still calls it a
+measurement build; it is the build the app uses.
 
 ```bash
 scripts/build-all.sh fetch                  # pinned sources, patches, vcpkg, the asset cache
@@ -38,8 +56,9 @@ git clone <SYPHON_URL> work/src/syphon      # then check out SYPHON_REF (pins.en
 scripts/p3a/build-syphon.sh
 scripts/p5b/build-qt.sh                     # Qt 6 as dynamic frameworks, before OpenSpace
 scripts/build-all.sh mesa vkloader mpv openspace tools
+scripts/p7d/build-gui.sh                    # 0.7.1: OpenSpace with the in-window controls
 packaging/build-launcher.sh
-packaging/make-bundle.sh <out-folder>
+SRC=work/src/OpenSpace-gui packaging/make-bundle.sh <out-folder>   # 0.7.1 (without SRC=: 0.7.0's form)
 packaging/sign.sh <out-folder> -            # ad hoc
 ```
 
