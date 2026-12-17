@@ -1,0 +1,33 @@
+From 899c1d034050e15349fc684493f2bfcf7f366b80 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 15:06:36 -0500
+Subject: [PATCH 50/51] WebGui: start the GUI server once, not twice
+
+At startup the server's entry point is set before its directories, so a first server was
+started with nothing to serve, only to quit. Each start is a fork of the whole show
+process, and one such child crashed before its exec.
+---
+ modules/webgui/webguimodule.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/modules/webgui/webguimodule.cpp b/modules/webgui/webguimodule.cpp
+index 644a048..770cebe 100644
+--- a/modules/webgui/webguimodule.cpp
++++ b/modules/webgui/webguimodule.cpp
+@@ -252,6 +252,13 @@ void WebGuiModule::startProcess() {
+ 
+     _endpoints.clear();
+ 
++    // Without directories the server has nothing to serve and quits at once. At startup
++    // the entry point is set before the directories are, which used to start a process
++    // for nothing
++    if (_directories.value().empty()) {
++        return;
++    }
++
+     const ServerInterface* serverInterface =
+         global::server->serverInterfaceByIdentifier(_webSocketInterface);
+     if (!serverInterface) {
+-- 
+2.54.0 (Apple Git-157)
+

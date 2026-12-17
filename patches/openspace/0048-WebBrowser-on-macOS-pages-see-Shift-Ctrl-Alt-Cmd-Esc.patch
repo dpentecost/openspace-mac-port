@@ -1,0 +1,63 @@
+From 7ebc0cfc88d537cf86cf10045599a30596b016af Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 14:38:31 -0500
+Subject: [PATCH 48/51] WebBrowser on macOS: pages see Shift, Ctrl, Alt, Cmd,
+ Esc and Tab as keys
+
+The modifier keys had no macOS key code and carried a character, so a page saw Shift as
+an unidentified key, and the GUI's Shift-click on the date (jump instead of fading there)
+did not work. They now reach CEF as modifier changes. Esc, Tab, Delete, Home, End and the
+page keys get their macOS key codes too.
+---
+ modules/webbrowser/src/eventhandler.cpp | 26 +++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/modules/webbrowser/src/eventhandler.cpp b/modules/webbrowser/src/eventhandler.cpp
+index f26983c..71f3ae4 100644
+--- a/modules/webbrowser/src/eventhandler.cpp
++++ b/modules/webbrowser/src/eventhandler.cpp
+@@ -103,8 +103,21 @@ namespace {
+     int mapFromGlfwToNative(Key key) {
+         switch (key) {
+             case Key::BackSpace:   return 51;
++            case Key::Tab:         return 48;
++            case Key::Escape:      return 53;
++            case Key::Delete:      return 117;
++            case Key::Home:        return 115;
++            case Key::End:         return 119;
++            case Key::PageUp:      return 116;
++            case Key::PageDown:    return 121;
++            case Key::LeftShift:   return 56;
++            case Key::RightShift:  return 60;
+             case Key::LeftControl: return 59;
++            case Key::RightControl: return 62;
++            case Key::LeftAlt:     return 58;
++            case Key::RightAlt:    return 61;
+             case Key::LeftSuper:   return 55;
++            case Key::RightSuper:  return 54;
+             case Key::Enter:       return 36;
+             case Key::Left:        return 123;
+             case Key::Right:       return 124;
+@@ -136,6 +149,19 @@ namespace {
+         switch (key) {
+             case Key::BackSpace:   return 127;
+             case Key::A:           return 97;
++#ifdef __APPLE__
++            // A modifier key on its own has no character. On macOS, CEF takes an event with
++            // a character for an ordinary key, so a page saw Shift as the key 'U+0154'
++            case Key::LeftShift:
++            case Key::RightShift:
++            case Key::LeftControl:
++            case Key::RightControl:
++            case Key::LeftAlt:
++            case Key::RightAlt:
++            case Key::LeftSuper:
++            case Key::RightSuper:
++                return 0;
++#endif // __APPLE__
+             default:               return static_cast<int16_t>(key);
+         }
+     }
+-- 
+2.54.0 (Apple Git-157)
+

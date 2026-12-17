@@ -1,0 +1,153 @@
+From 22e831128350b56911054581b81fa512e1b12a4b Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 14:38:31 -0500
+Subject: [PATCH 45/51] OpenSpace-compat: stars keep their shape off the view's
+ center, and near small objects
+
+In the float path of RenderableStars:
+- each corner of a star is projected with its own w. With the center's w for all four,
+  stars were squashed away from the view's center, to half their width at 45 degrees, so
+  in a fisheye or equirectangular projection they changed shape at the cube faces' edges;
+- up is the camera's, not each cube face's (0,1,0);
+- distances no longer overflow a float. Close to a small object the view scale is large
+  (8 m / distance), and the stars beyond 600 pc / scale disappeared, more the closer.
+---
+ modules/space/rendering/renderablestars.cpp |  8 ++++
+ modules/space/rendering/renderablestars.h   |  3 +-
+ modules/space/shaders/star_gs_float.glsl    | 50 ++++++++++++---------
+ 3 files changed, 38 insertions(+), 23 deletions(-)
+
+diff --git a/modules/space/rendering/renderablestars.cpp b/modules/space/rendering/renderablestars.cpp
+index f48b973..0fea75f 100644
+--- a/modules/space/rendering/renderablestars.cpp
++++ b/modules/space/rendering/renderablestars.cpp
+@@ -953,6 +953,14 @@ void RenderableStars::render(const RenderData& data, RendererTasks&) {
+         _program->setUniform(_uniformCacheFloat.projectionMatrix, projectionMatrix);
+ 
+         _program->setUniform(_uniformCacheFloat.viewScaling, data.camera.scaling());
++
++        // The camera's up, not the view's: in a fisheye, equirectangular or other cube map
++        // projection each face has its own view, and the stars must face the same way in all
++        const glm::dvec3 cameraUp = data.camera.lookUpVectorWorldSpace();
++        const glm::vec3 cameraUpViewSpace = glm::vec3(glm::normalize(
++            glm::dmat3(data.camera.combinedViewMatrix()) * cameraUp
++        ));
++        _program->setUniform(_uniformCacheFloat.cameraUpViewSpace, cameraUpViewSpace);
+     }
+ 
+     _program->setUniform(_uniformCacheCommon.useProperMotion, _useProperMotion);
+diff --git a/modules/space/rendering/renderablestars.h b/modules/space/rendering/renderablestars.h
+index c30bac8..ec71df0 100644
+--- a/modules/space/rendering/renderablestars.h
++++ b/modules/space/rendering/renderablestars.h
+@@ -146,7 +146,8 @@ private:
+ 
+     // Float-emulation uniforms (used when _gpuSupportsDouble == false)
+     UniformCache(
+-        modelViewMatrix_hi, modelViewMatrix_lo, projectionMatrix, viewScaling
++        modelViewMatrix_hi, modelViewMatrix_lo, projectionMatrix, viewScaling,
++        cameraUpViewSpace
+     ) _uniformCacheFloat;
+ 
+     bool _speckFileIsDirty = true;
+diff --git a/modules/space/shaders/star_gs_float.glsl b/modules/space/shaders/star_gs_float.glsl
+index 3f6a084..6349db4 100644
+--- a/modules/space/shaders/star_gs_float.glsl
++++ b/modules/space/shaders/star_gs_float.glsl
+@@ -32,9 +32,10 @@
+ // 2. Star positions are transformed from model space to camera view space with 48-bit
+ //    Dekker/Veltkamp precision via hardware FMA. This cancels the astronomical coordinate
+ //    offset on the CPU, eliminating catastrophic cancellation and floating-point jitter.
+-// 3. In view space, camera eye is at (0,0,0) and camera up is (0,1,0), allowing
++// 3. In view space, camera eye is at (0,0,0), and camera up is a uniform, allowing
+ //    billboard construction and distance calculation to execute purely in fast,
+ //    native single-precision float ALUs without any fp64 software emulation penalty.
++//    (Up is not (0,1,0): each face of a cube map projection has its own view.)
+ // ---------------------------------------------------------------------------
+ 
+ #version 460 core
+@@ -76,6 +77,9 @@ uniform mat4 projectionMatrix;
+ // Camera view scaling factor (Camera::_scaling in combinedViewMatrix)
+ uniform float viewScaling;
+ 
++// The camera's up direction in this view's space, normalized
++uniform vec3 cameraUpViewSpace;
++
+ const float Parsec = 3.08567756e16;
+ 
+ // FRAGILE
+@@ -151,7 +155,12 @@ void main() {
+   // In OpenSpace, Camera::combinedViewMatrix() scales coordinates by viewScaling (Camera::_scaling).
+   // Thus, length(p_view) is distance_in_meters * viewScaling.
+   // Dividing by viewScaling restores the true physical distance in meters.
+-  float distanceToStar = length(p_view) / max(viewScaling, 1e-30);
++  // Divide by the largest component first: close to a small object viewScaling is large
++  // (8 m / distance), and the square in length() and normalize() of a star's position
++  // would overflow a float (over 1.8e19, which is 600 pc at a scaling of 1).
++  float p_max = max(max(abs(p_view.x), abs(p_view.y)), max(abs(p_view.z), 1e-30));
++  vec3 p_unit = p_view / p_max;
++  float distanceToStar = length(p_unit) * (p_max / max(viewScaling, 1e-30));
+   float scaleMultiply = 1.0;
+ 
+   if (sizeComposition == SizeCompositionOptionLumSizeDistanceModulus) {
+@@ -178,9 +187,9 @@ void main() {
+   }
+ 
+   // Billboard construction in view space:
+-  // Camera eye is at (0, 0, 0) and camera up is (0, 1, 0) in view space.
+-  vec3 normal = -normalize(p_view);
+-  vec3 right = cross(vec3(0.0, 1.0, 0.0), normal);
++  // Camera eye is at (0, 0, 0) in view space.
++  vec3 normal = -normalize(p_unit);
++  vec3 right = cross(cameraUpViewSpace, normal);
+   float lenRight = length(right);
+   vec3 newRight = lenRight > 1e-4 ? right / lenRight : vec3(1.0, 0.0, 0.0);
+   vec3 newUp = cross(normal, newRight);
+@@ -193,30 +202,27 @@ void main() {
+   vec3 scaledRight = scaleView * newRight;
+   vec3 scaledUp    = scaleView * newUp;
+ 
+-  // Project 4 billboard corners to clip space.
+-  // Using linear distributivity P * (p_view + delta) = P * p_view + P * delta
+-  // and normalizing by w in NDC space preserves full 24-bit floating point mantissa
+-  // across all astronomical distances (10^16 - 10^20 meters) without catastrophic
+-  // cancellation or precision truncation against the huge p_view coordinates.
+-  vec4 centerClip = projectionMatrix * vec4(p_view, 1.0);
+-  float w = centerClip.w;
++  // Project the 4 billboard corners to clip space, each with its own w as upstream does:
++  // with the center's w for all four, stars are squashed away from the view's center, to
++  // half their width at 45 degrees (the edge of a cube map face). A float is enough here:
++  // its rounding moves a corner by about 1e-7 of the view's width.
++  float w = (projectionMatrix * vec4(p_view, 1.0)).w;
+ 
+   // If star center is behind camera plane, cull early
+   if (w <= 0.0) {
+     return;
+   }
+ 
+-  vec4 offsetRightClip = projectionMatrix * vec4(scaledRight, 0.0);
+-  vec4 offsetUpClip    = projectionMatrix * vec4(scaledUp, 0.0);
+-
+-  vec2 centerNdc      = centerClip.xy / w;
+-  vec2 offsetRightNdc = offsetRightClip.xy / w;
+-  vec2 offsetUpNdc    = offsetUpClip.xy / w;
++  vec4 lowerLeft  = projectionMatrix * vec4(p_view - scaledRight - scaledUp, 1.0);
++  vec4 upperRight = projectionMatrix * vec4(p_view + scaledRight + scaledUp, 1.0);
++  vec4 lowerRight = projectionMatrix * vec4(p_view + scaledRight - scaledUp, 1.0);
++  vec4 upperLeft  = projectionMatrix * vec4(p_view - scaledRight + scaledUp, 1.0);
+ 
+-  vec4 lowerLeft  = vec4(centerNdc - offsetRightNdc - offsetUpNdc, 0.0, 1.0);
+-  vec4 upperRight = vec4(centerNdc + offsetRightNdc + offsetUpNdc, 0.0, 1.0);
+-  vec4 lowerRight = vec4(centerNdc + offsetRightNdc - offsetUpNdc, 0.0, 1.0);
+-  vec4 upperLeft  = vec4(centerNdc - offsetRightNdc + offsetUpNdc, 0.0, 1.0);
++  // The depth test uses screenSpaceDepth; z only has to stay inside the clip volume
++  lowerLeft.z  = 0.0;
++  upperRight.z = 0.0;
++  lowerRight.z = 0.0;
++  upperLeft.z  = 0.0;
+ 
+   out_data.screenSpaceDepth = w;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

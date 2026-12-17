@@ -41,7 +41,7 @@ For the dome, **attach the second display before you start OpenSpace.**
 | `dome-preview.json` | A 2048×2048 fisheye master shown in a square window, on a second display when one is attached, otherwise on the main display. |
 | `dome-gui.json` | The live dome on two displays: a 2048×2048 dome, tilted 20°, full screen and clean on the second display; the controls over a copy of it on the main display. Needs two displays. |
 | `dome-gui-syphon.json` | The same, with the clean dome also sent to Syphon ("OpenSpace dome master"). |
-| `render-4096-gui.json` | Offline renders at 4096×4096. The controls have their own window and are not in the saved frames. |
+| `render-4096-gui.json` | Offline renders at 4096×4096. The controls have their own window and are not in the saved frames, which are named `Dome_000000.png` and so on. |
 
 The shipped files are read-only. To change one, copy it into your own folder (below) under a new name.
 

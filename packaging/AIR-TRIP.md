@@ -76,7 +76,7 @@ bash "$IN/startcount.sh" /Applications/OpenSpace.app 5 "$OUT/airtest/startcount"
 Expect `starts=5 crashes=0 browser_reached=5 clean_exits=5`.
 
 **c. Each start app once** (Dave):
-- **OpenSpace Desktop:** wait for the picture and Safari's page, then Cmd-Q.
+- **OpenSpace Desktop:** wait for the picture and the controls in the window (0.7.1 and later: no Safari page), then Cmd-Q.
 - **OpenSpace Dome:** wait for the picture, click its window, then **Control-Q**, with the console not opened. You should see the countdown, then it quits.
 
 **d. The launcher, both ways** (Dave):
@@ -85,18 +85,16 @@ Expect `starts=5 crashes=0 browser_reached=5 clean_exits=5`.
 
 Both should quit cleanly, with no crash dialog.
 
-**e. The window stills** (Dave), as `AIR-TEST.md` step 6:
+**e. The window still(s)** (Dave), as `AIR-TEST.md` step 6:
 1. Start desktop + authoring from the launcher. Open the console (the key below Esc) and type this line, then press Return twice:
    ```lua
    dofile('@T@/to-air/@BID@/view.lua')
    ```
 2. Close the console.
-3. Take the four stills with Cmd-Shift-4, Space, then **Option-click** the window:
-   - as it opened;
-   - wide;
-   - tall;
-   - full screen.
-4. Name them `air-g1-default.png`, `air-g2-wide.png`, `air-g3-tall.png` and `air-g4-fullscreen.png`, and copy them into `$OUT/airtest/`.
+3. Close any panel of the controls, so the Earth is clear.
+4. Take the still with Cmd-Shift-4, Space, then **Option-click** the window, as it opened. Name it `air-g1-default.png` and copy it into `$OUT/airtest/`.
+
+   **Builds with the controls in the window (0.7.1 and later):** only this one still. The window can't be resized or made full screen by mouse or menu (a known issue in the README), so the wide, tall and full-screen stills are left out; the Mini takes them through Accessibility. Builds without: also wide, tall and full screen, as `air-g2-wide.png`, `air-g3-tall.png` and `air-g4-fullscreen.png`.
 
 **f. Write it back:**
 ```bash

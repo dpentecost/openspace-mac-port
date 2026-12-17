@@ -1,0 +1,130 @@
+From 83db7539d9bc25bdeba215ea401f24887119310d Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 14:38:31 -0500
+Subject: [PATCH 46/51] OpenSpace-compat: model shadows keep their precision
+ far from the Sun
+
+The float model shaders rounded the world position to a float between the model and the
+light matrix, 16 km at the Earth's distance, so a model's shadow lost its shape or was
+missing. The two matrices are now multiplied on the CPU in double precision.
+---
+ modules/base/rendering/renderablemodel.cpp     | 18 ++++++------------
+ modules/base/rendering/renderablemodel.h       |  4 ++--
+ modules/base/shaders/model_depth_vs_float.glsl | 12 +++---------
+ modules/base/shaders/model_vs_float.glsl       | 11 +++--------
+ 4 files changed, 14 insertions(+), 31 deletions(-)
+
+diff --git a/modules/base/rendering/renderablemodel.cpp b/modules/base/rendering/renderablemodel.cpp
+index 3ec7e07..da0a151 100644
+--- a/modules/base/rendering/renderablemodel.cpp
++++ b/modules/base/rendering/renderablemodel.cpp
+@@ -1124,12 +1124,10 @@ void RenderableModel::render(const RenderData& data, RendererTasks&) {
+             _program->setUniform(_uniformCache.light_vp, sm.viewProjectionMatrix);
+         }
+         else {
+-            const auto [mHi, mLo] = splitDmat4(modelTransform);
+-            const auto [vpHi, vpLo] = splitDmat4(sm.viewProjectionMatrix);
+-            _program->setUniform(_uniformCacheFloat.model_hi, mHi);
+-            _program->setUniform(_uniformCacheFloat.model_lo, mLo);
+-            _program->setUniform(_uniformCacheFloat.light_vp_hi, vpHi);
+-            _program->setUniform(_uniformCacheFloat.light_vp_lo, vpLo);
++            // Multiplied here in double precision. The world position in between is too
++            // large for a float: it would be rounded to 16 km at the Earth's distance
++            const glm::mat4 lightVpModel = glm::mat4(sm.viewProjectionMatrix * modelTransform);
++            _program->setUniform(_uniformCacheFloat.light_vp_model, lightVpModel);
+         }
+ 
+         shadowUnit.bind(sm.depthMap.texture);
+@@ -1435,12 +1433,8 @@ void RenderableModel::renderForDepthMap(const glm::dmat4& vp) const {
+         _depthMapProgram->setUniform("light_vp", vp);
+     }
+     else {
+-        const auto [mHi, mLo] = splitDmat4(model);
+-        const auto [vpHi, vpLo] = splitDmat4(vp);
+-        _depthMapProgram->setUniform("model_hi", mHi);
+-        _depthMapProgram->setUniform("model_lo", mLo);
+-        _depthMapProgram->setUniform("light_vp_hi", vpHi);
+-        _depthMapProgram->setUniform("light_vp_lo", vpLo);
++        // Multiplied in double precision, as in render
++        _depthMapProgram->setUniform("light_vp_model", glm::mat4(vp * model));
+     }
+ 
+     glCullFace(GL_FRONT);
+diff --git a/modules/base/rendering/renderablemodel.h b/modules/base/rendering/renderablemodel.h
+index 56abe1b..1765fc1 100644
+--- a/modules/base/rendering/renderablemodel.h
++++ b/modules/base/rendering/renderablemodel.h
+@@ -123,8 +123,8 @@ private:
+         has_texture_normal, has_texture_specular, has_color_specular, texture_diffuse,
+         texture_normal, texture_specular, color_diffuse, color_specular, opacity,
+         nLightSources, lightDirectionsViewSpace, lightIntensities, performManualDepthTest,
+-        gBufferDepthTexture, resolution, has_shadow_depth_map, model_hi, model_lo,
+-        light_vp_hi, light_vp_lo, shadow_depth_map, has_override_color, override_color
++        gBufferDepthTexture, resolution, has_shadow_depth_map, light_vp_model,
++        shadow_depth_map, has_override_color, override_color
+     ) _uniformCacheFloat;
+ 
+     std::vector<std::unique_ptr<LightSource>> _lightSources;
+diff --git a/modules/base/shaders/model_depth_vs_float.glsl b/modules/base/shaders/model_depth_vs_float.glsl
+index 92603e1..b51e9c6 100644
+--- a/modules/base/shaders/model_depth_vs_float.glsl
++++ b/modules/base/shaders/model_depth_vs_float.glsl
+@@ -24,18 +24,12 @@
+ 
+ #version 460 core
+ 
+-#include "df64.glsl"
+-
+ layout(location = 0) in vec4 in_position;
+ 
+-uniform mat4 model_hi;
+-uniform mat4 model_lo;
+-uniform mat4 light_vp_hi;
+-uniform mat4 light_vp_lo;
++// light_vp * model, multiplied on the CPU in double precision
++uniform mat4 light_vp_model;
+ uniform mat4 meshTransform;
+ 
+ void main() {
+-  vec4 meshPos = meshTransform * in_position;
+-  vec4 worldPos = df64_mat4_mul_vec4(model_hi, model_lo, meshPos.xyz, meshPos.w);
+-  gl_Position = df64_mat4_mul_vec4(light_vp_hi, light_vp_lo, worldPos.xyz, worldPos.w);
++  gl_Position = light_vp_model * (meshTransform * in_position);
+ }
+diff --git a/modules/base/shaders/model_vs_float.glsl b/modules/base/shaders/model_vs_float.glsl
+index c64eedb..941cab0 100644
+--- a/modules/base/shaders/model_vs_float.glsl
++++ b/modules/base/shaders/model_vs_float.glsl
+@@ -25,7 +25,6 @@
+ #version 460 core
+ 
+ #include "powerscaling/powerscaling_vs.glsl"
+-#include "df64.glsl"
+ 
+ layout(location = 0) in vec4 in_position;
+ layout(location = 1) in vec2 in_texCoords;
+@@ -49,10 +48,8 @@ uniform mat4 normalTransform;
+ uniform mat4 meshTransform;
+ uniform mat4 meshNormalTransform;
+ 
+-uniform mat4 model_hi;
+-uniform mat4 model_lo;
+-uniform mat4 light_vp_hi;
+-uniform mat4 light_vp_lo;
++// light_vp * model, multiplied on the CPU in double precision
++uniform mat4 light_vp_model;
+ 
+ void main() {
+   out_data.positionCameraSpace = modelViewTransform * (meshTransform * in_position);
+@@ -76,7 +73,5 @@ void main() {
+   vec3 b = normalize(cross(n, t));
+   out_data.tbn = mat3(t, b, n);
+ 
+-  vec4 meshPos = meshTransform * in_position;
+-  vec4 worldPos = df64_mat4_mul_vec4(model_hi, model_lo, meshPos.xyz, meshPos.w);
+-  out_data.lightspacePosition = df64_mat4_mul_vec4(light_vp_hi, light_vp_lo, worldPos.xyz, worldPos.w);
++  out_data.lightspacePosition = light_vp_model * (meshTransform * in_position);
+ }
+-- 
+2.54.0 (Apple Git-157)
+

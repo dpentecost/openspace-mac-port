@@ -18,7 +18,7 @@ Any questions concerning this release should be directed to Dave Pentecost (dave
 
 ## Build sources
 
-This repository is the source offer for the shared app (version 0.7.1.384, release tag `v0.7.1.384`, port commit `be44737`). It is not the OpenSpace project.
+This repository is the source offer for the shared app (version 0.7.1.413, release tag `v0.7.1.413`, port commit `2cf52c6`). It is not the OpenSpace project.
 
 ## What is here
 

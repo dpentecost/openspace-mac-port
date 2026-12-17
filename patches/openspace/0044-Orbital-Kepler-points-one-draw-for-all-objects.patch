@@ -1,0 +1,232 @@
+From 376f348dc8f5569a1b002cbb4f84022259e7dd77 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 10 Dec 2026 17:00:39 -0500
+Subject: [PATCH] Orbital Kepler points: one draw for all objects
+
+Points were drawn with one two-vertex draw per object (glMultiDrawArrays). Where geometry
+shaders are emulated with compute (Zink on KosmicKrisp) each draw costs its own pass, and
+300 objects lose the device. The two vertices of each object are now copied into a second
+buffer with the same layout when the positions change, and drawn with one glDrawArrays
+of GL_LINES. The shaders are unchanged.
+---
+ .../rendering/renderableorbitalkepler.cpp     | 114 ++++++++++++------
+ .../space/rendering/renderableorbitalkepler.h |   6 +-
+ 2 files changed, 80 insertions(+), 40 deletions(-)
+
+diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
+index cb907d9..56aac1d 100644
+--- a/modules/space/rendering/renderableorbitalkepler.cpp
++++ b/modules/space/rendering/renderableorbitalkepler.cpp
+@@ -505,35 +505,46 @@ void RenderableOrbitalKepler::initializeGL() {
+         _gpuSupportsDouble = false;
+     }
+ 
+-    glCreateBuffers(1, &_vertexBuffer);
+-    glCreateVertexArrays(1, &_vertexArray);
+-    glVertexArrayVertexBuffer(_vertexArray, 0, _vertexBuffer, 0, sizeof(TrailVBOLayout));
++    // The trails and the points have the same vertex layout, but their own buffers
++    auto createVertexArray = [this](GLuint& vertexArray, GLuint& vertexBuffer) {
++        glCreateBuffers(1, &vertexBuffer);
++        glCreateVertexArrays(1, &vertexArray);
++        glVertexArrayVertexBuffer(
++            vertexArray,
++            0,
++            vertexBuffer,
++            0,
++            sizeof(TrailVBOLayout)
++        );
+ 
+-    glEnableVertexArrayAttrib(_vertexArray, 0);
+-    glVertexArrayAttribFormat(_vertexArray, 0, 3, GL_FLOAT, GL_FALSE, 0);
+-    glVertexArrayAttribBinding(_vertexArray, 0, 0);
++        glEnableVertexArrayAttrib(vertexArray, 0);
++        glVertexArrayAttribFormat(vertexArray, 0, 3, GL_FLOAT, GL_FALSE, 0);
++        glVertexArrayAttribBinding(vertexArray, 0, 0);
+ 
+-    glEnableVertexArrayAttrib(_vertexArray, 1);
+-    if (_gpuSupportsDouble) {
+-        glVertexArrayAttribLFormat(
+-            _vertexArray,
+-            1,
+-            3,
+-            GL_DOUBLE,
+-            offsetof(TrailVBOLayout, time)
+-        );
+-    }
+-    else {
+-        glVertexArrayAttribFormat(
+-            _vertexArray,
+-            1,
+-            3,
+-            GL_DOUBLE,
+-            GL_FALSE,
+-            offsetof(TrailVBOLayout, time)
+-        );
+-    }
+-    glVertexArrayAttribBinding(_vertexArray, 1, 0);
++        glEnableVertexArrayAttrib(vertexArray, 1);
++        if (_gpuSupportsDouble) {
++            glVertexArrayAttribLFormat(
++                vertexArray,
++                1,
++                3,
++                GL_DOUBLE,
++                offsetof(TrailVBOLayout, time)
++            );
++        }
++        else {
++            glVertexArrayAttribFormat(
++                vertexArray,
++                1,
++                3,
++                GL_DOUBLE,
++                GL_FALSE,
++                offsetof(TrailVBOLayout, time)
++            );
++        }
++        glVertexArrayAttribBinding(vertexArray, 1, 0);
++    };
++    createVertexArray(_vertexArray, _vertexBuffer);
++    createVertexArray(_pointVertexArray, _pointVertexBuffer);
+ 
+     if (_gpuSupportsDouble) {
+         // Program for line rendering
+@@ -603,6 +614,8 @@ void RenderableOrbitalKepler::initializeGL() {
+ void RenderableOrbitalKepler::deinitializeGL() {
+     glDeleteBuffers(1, &_vertexBuffer);
+     glDeleteVertexArrays(1, &_vertexArray);
++    glDeleteBuffers(1, &_pointVertexBuffer);
++    glDeleteVertexArrays(1, &_pointVertexArray);
+ 
+     const std::string trailName =
+         _gpuSupportsDouble ? "OrbitalKeplerTrails" : "OrbitalKeplerTrailsFloat";
+@@ -650,6 +663,11 @@ void RenderableOrbitalKepler::update(const UpdateData& data) {
+             }
+         );
+         _lastTimestamp = data.time.j2000Seconds();
++
++        // After the loop above, as its threads write the indices that are read here
++        if (_renderPoints) {
++            updatePointBuffer();
++        }
+     }
+ 
+     _lineDrawCount = static_cast<GLsizei>(_segmentsPerOrbit.size() * 2);
+@@ -801,13 +819,10 @@ void RenderableOrbitalKepler::render(const RenderData& data, RendererTasks&) {
+             _pointProgram->setUniform(_uniformPointCacheFloat.opacity, opacity());
+         }
+ 
+-        glBindVertexArray(_vertexArray);
+-        glMultiDrawArrays(
+-            GL_LINE_STRIP,
+-            _startIndexPoints.data(),
+-            _segmentSizePoints.data(),
+-            static_cast<GLsizei>(_startIndexPoints.size())
+-        );
++        // One draw for all objects. One draw for each is very slow where geometry shaders
++        // are emulated
++        glBindVertexArray(_pointVertexArray);
++        glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(_pointBufferData.size()));
+         glBindVertexArray(0);
+ 
+         _pointProgram->deactivate();
+@@ -951,7 +966,6 @@ void RenderableOrbitalKepler::updateBuffers() {
+     _orbitsPerThread.clear();
+     _updateHelper.clear();
+     _startIndexPoints.clear();
+-    _segmentSizePoints.clear();
+     _vertexBufferOffset.clear();
+     _startIndexTrails.clear();
+     _segmentSizeTrails.clear();
+@@ -959,7 +973,6 @@ void RenderableOrbitalKepler::updateBuffers() {
+ 
+     _updateHelper.resize(_sizeRender);
+     _startIndexPoints.resize(_sizeRender);
+-    _segmentSizePoints.resize(_sizeRender);
+     _vertexBufferOffset.resize(_sizeRender);
+     _segmentsPerOrbit.resize(_sizeRender);
+ 
+@@ -970,9 +983,6 @@ void RenderableOrbitalKepler::updateBuffers() {
+     double maxSemiMajorAxis = 0.0;
+     size_t nVerticesTotal = 0;
+     for (unsigned int i = 0; i < _sizeRender; i++) {
+-        // For points rendering as they are always two vertices long
+-        _segmentSizePoints[i] = 2;
+-
+         const double scale = static_cast<double>(_segmentQuality) * 10.0;
+         const kepler::Parameters& p = _parameters[i];
+         _segmentsPerOrbit[i] = static_cast<int>(
+@@ -1065,6 +1075,32 @@ void RenderableOrbitalKepler::updateBuffers() {
+     );
+ }
+ 
++void RenderableOrbitalKepler::updatePointBuffer() {
++    ZoneScoped;
++
++    if (_vertexBufferData.empty()) {
++        _pointBufferData.clear();
++        return;
++    }
++
++    const size_t last = _vertexBufferData.size() - 1;
++    _pointBufferData.resize(_startIndexPoints.size() * 2);
++    for (size_t i = 0; i < _startIndexPoints.size(); i++) {
++        // Rounding can place an object on the last vertex of its orbit, and the last orbit
++        // has no vertex after that
++        const size_t first = std::min(static_cast<size_t>(_startIndexPoints[i]), last);
++        _pointBufferData[i * 2] = _vertexBufferData[first];
++        _pointBufferData[i * 2 + 1] = _vertexBufferData[std::min(first + 1, last)];
++    }
++
++    glNamedBufferData(
++        _pointVertexBuffer,
++        _pointBufferData.size() * sizeof(TrailVBOLayout),
++        _pointBufferData.data(),
++        GL_STREAM_DRAW
++    );
++}
++
+ void RenderableOrbitalKepler::threadedSegmentCalculations(int threadId,
+                                                           const UpdateData& data)
+ {
+diff --git a/modules/space/rendering/renderableorbitalkepler.h b/modules/space/rendering/renderableorbitalkepler.h
+index 152ed43..a2f22d5 100644
+--- a/modules/space/rendering/renderableorbitalkepler.h
++++ b/modules/space/rendering/renderableorbitalkepler.h
+@@ -84,6 +84,7 @@ private:
+     };
+ 
+     void updateBuffers();
++    void updatePointBuffer();
+     void threadedSegmentCalculations(int threadId, const UpdateData& data);
+ 
+     double _lastTimestamp = std::numeric_limits<double>::min();
+@@ -102,7 +103,6 @@ private:
+     GLsizei _lineDrawCount = 0;
+     std::vector<GLint> _segmentsPerOrbit;
+     std::vector<GLint> _startIndexPoints;
+-    std::vector<GLint> _segmentSizePoints;
+     std::vector<GLint> _startIndexTrails;
+     std::vector<GLint> _segmentSizeTrails;
+     std::vector<kepler::Parameters> _parameters;
+@@ -129,6 +129,8 @@ private:
+     };
+     /// The backend storage for the vertex buffer object containing all points
+     std::vector<TrailVBOLayout> _vertexBufferData;
++    /// The two vertices around the current position of each object, for the points
++    std::vector<TrailVBOLayout> _pointBufferData;
+ 
+     opengl::ProgramObject* _trailProgram = nullptr;
+     opengl::ProgramObject* _pointProgram = nullptr;
+@@ -142,6 +144,8 @@ private:
+ 
+     GLuint _vertexArray = 0;
+     GLuint _vertexBuffer = 0;
++    GLuint _pointVertexArray = 0;
++    GLuint _pointVertexBuffer = 0;
+ 
+     bool _gpuSupportsDouble = true;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

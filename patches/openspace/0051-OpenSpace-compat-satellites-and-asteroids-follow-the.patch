@@ -1,0 +1,281 @@
+From 869192313f10611ad1358dec1e88ac003c09bd8b Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 15:11:23 -0500
+Subject: [PATCH 51/51] OpenSpace-compat: satellites and asteroids follow the
+ time without 64 s jumps
+
+The float Kepler shaders took the time and each orbit's epoch as single floats. At
+today's J2000 time these have steps of 64 s, so an object stood still for 64 s and then
+jumped. The time, epoch and period are now two floats each (high and low), in the same
+vertex buffer.
+---
+ .../rendering/renderableorbitalkepler.cpp     | 50 +++++++++++++------
+ .../space/rendering/renderableorbitalkepler.h |  1 +
+ .../space/shaders/keplerpoints_vs_float.glsl  | 25 ++++------
+ .../space/shaders/keplertrails_vs_float.glsl  | 39 +++++++--------
+ shaders/df64.glsl                             |  6 +++
+ 5 files changed, 71 insertions(+), 50 deletions(-)
+
+diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
+index 56aac1d..6e4db57 100644
+--- a/modules/space/rendering/renderableorbitalkepler.cpp
++++ b/modules/space/rendering/renderableorbitalkepler.cpp
+@@ -46,6 +46,7 @@
+ #include <openspace/util/time.h>
+ #include <openspace/util/updatestructures.h>
+ #include <algorithm>
++#include <bit>
+ #include <cmath>
+ #include <cstddef>
+ #include <ctime>
+@@ -261,6 +262,13 @@ namespace {
+         }
+     };
+ 
++    // A time in seconds as two floats, high and low. A single float has steps of 64 s at
++    // today's J2000 time
++    glm::vec2 splitTime(double seconds) {
++        const auto [hi, lo] = openspace::splitDouble(seconds);
++        return glm::vec2(hi, lo);
++    }
++
+     struct [[codegen::Dictionary(RenderableOrbitalKepler)]] Parameters {
+         // The file path or paths to the data file to read. If multiple paths are provided
+         // the contents are concatenated.
+@@ -521,8 +529,8 @@ void RenderableOrbitalKepler::initializeGL() {
+         glVertexArrayAttribFormat(vertexArray, 0, 3, GL_FLOAT, GL_FALSE, 0);
+         glVertexArrayAttribBinding(vertexArray, 0, 0);
+ 
+-        glEnableVertexArrayAttrib(vertexArray, 1);
+         if (_gpuSupportsDouble) {
++            glEnableVertexArrayAttrib(vertexArray, 1);
+             glVertexArrayAttribLFormat(
+                 vertexArray,
+                 1,
+@@ -530,18 +538,23 @@ void RenderableOrbitalKepler::initializeGL() {
+                 GL_DOUBLE,
+                 offsetof(TrailVBOLayout, time)
+             );
++            glVertexArrayAttribBinding(vertexArray, 1, 0);
+         }
+         else {
+-            glVertexArrayAttribFormat(
+-                vertexArray,
+-                1,
+-                3,
+-                GL_DOUBLE,
+-                GL_FALSE,
+-                offsetof(TrailVBOLayout, time)
+-            );
++            // Time, epoch and period, each as two floats (see bufferValue)
++            for (GLuint i = 0; i < 3; i++) {
++                glEnableVertexArrayAttrib(vertexArray, 1 + i);
++                glVertexArrayAttribFormat(
++                    vertexArray,
++                    1 + i,
++                    2,
++                    GL_FLOAT,
++                    GL_FALSE,
++                    static_cast<GLuint>(offsetof(TrailVBOLayout, time) + i * sizeof(double))
++                );
++                glVertexArrayAttribBinding(vertexArray, 1 + i, 0);
++            }
+         }
+-        glVertexArrayAttribBinding(vertexArray, 1, 0);
+     };
+     createVertexArray(_vertexArray, _vertexBuffer);
+     createVertexArray(_pointVertexArray, _pointVertexBuffer);
+@@ -772,7 +785,7 @@ void RenderableOrbitalKepler::render(const RenderData& data, RendererTasks&) {
+             _pointProgram->setUniform(_uniformPointCacheFloat.cameraPositionWorld_lo, camLo);
+             _pointProgram->setUniform(
+                 _uniformPointCacheFloat.inGameTime,
+-                static_cast<float>(data.time.j2000Seconds())
++                splitTime(data.time.j2000Seconds())
+             );
+             _pointProgram->setUniform(
+                 _uniformPointCacheFloat.projectionTransform,
+@@ -858,7 +871,7 @@ void RenderableOrbitalKepler::render(const RenderData& data, RendererTasks&) {
+             _trailProgram->setUniform(_uniformTrailCacheFloat.color, _appearance.color);
+             _trailProgram->setUniform(
+                 _uniformTrailCacheFloat.inGameTime,
+-                static_cast<float>(data.time.j2000Seconds())
++                splitTime(data.time.j2000Seconds())
+             );
+             _trailProgram->setUniform(_uniformTrailCacheFloat.modelViewTransform_hi, mvHi);
+             _trailProgram->setUniform(_uniformTrailCacheFloat.modelViewTransform_lo, mvLo);
+@@ -999,6 +1012,11 @@ void RenderableOrbitalKepler::updateBuffers() {
+     setBoundingSphere(maxSemiMajorAxis * 1000);
+     _vertexBufferData.resize(nVerticesTotal);
+ 
++    // The float shaders get each time as two floats, in the same 8 bytes as the double
++    auto bufferValue = [this](double v) {
++        return _gpuSupportsDouble ? v : std::bit_cast<double>(splitTime(v));
++    };
++
+     std::vector<int> orbitIdHolder;
+     orbitIdHolder.resize(_sizeRender);
+     std::iota(orbitIdHolder.begin(), orbitIdHolder.end(), 0);
+@@ -1028,6 +1046,8 @@ void RenderableOrbitalKepler::updateBuffers() {
+             const int nVerts = _segmentsPerOrbit[index];
+             const int offset = _vertexBufferOffset[index];
+             const int nSegments = nVerts - 1;
++            const double epoch = bufferValue(orbit.epoch);
++            const double period = bufferValue(orbit.period);
+             for (GLint j = 0; j < nVerts; j++) {
+                 const double timeOffset = orbit.period *
+                     static_cast<double>(j) / static_cast<double>(nSegments);
+@@ -1037,9 +1057,9 @@ void RenderableOrbitalKepler::updateBuffers() {
+                 _vertexBufferData[offset + j].x = static_cast<float>(position.x);
+                 _vertexBufferData[offset + j].y = static_cast<float>(position.y);
+                 _vertexBufferData[offset + j].z = static_cast<float>(position.z);
+-                _vertexBufferData[offset + j].time = timeOffset;
+-                _vertexBufferData[offset + j].epoch = orbit.epoch;
+-                _vertexBufferData[offset + j].period = orbit.period;
++                _vertexBufferData[offset + j].time = bufferValue(timeOffset);
++                _vertexBufferData[offset + j].epoch = epoch;
++                _vertexBufferData[offset + j].period = period;
+             }
+ 
+             _updateHelper[index].timePerStep = orbit.period / nSegments;
+diff --git a/modules/space/rendering/renderableorbitalkepler.h b/modules/space/rendering/renderableorbitalkepler.h
+index a2f22d5..184aab1 100644
+--- a/modules/space/rendering/renderableorbitalkepler.h
++++ b/modules/space/rendering/renderableorbitalkepler.h
+@@ -123,6 +123,7 @@ private:
+         float x = 0.f;
+         float y = 0.f;
+         float z = 0.f;
++        // For the float shaders these hold two floats each (high, low), not a double
+         double time = 0.0;
+         double epoch = 0.0;
+         double period = 0.0;
+diff --git a/modules/space/shaders/keplerpoints_vs_float.glsl b/modules/space/shaders/keplerpoints_vs_float.glsl
+index b8d1397..d81c337 100644
+--- a/modules/space/shaders/keplerpoints_vs_float.glsl
++++ b/modules/space/shaders/keplerpoints_vs_float.glsl
+@@ -24,28 +24,25 @@
+ 
+ #version 460 core
+ 
++#include "df64.glsl"
++
+ layout (location = 0) in vec3 in_vertexData; // 1: x, 2: y, 3: z
+-layout (location = 1) in vec3 in_orbitData;  // 1: timeOffset, 2: epoch, 3: period
++// The times in seconds, each as two floats (high, low). One float has steps of 64 s at
++// today's J2000 time
++layout (location = 1) in vec2 in_timeOffset;
++layout (location = 2) in vec2 in_epoch;
++layout (location = 3) in vec2 in_period;
+ 
+ out Data {
+   flat float currentRevolutionFraction;
+   flat float vertexRevolutionFraction;
+ } out_data;
+ 
+-uniform float inGameTime;
++uniform vec2 inGameTime; // High, low
+ 
+ void main() {
+-  float timeOffset = in_orbitData.x;
+-  float epoch = in_orbitData.y;
+-  float period = in_orbitData.z;
+-
+-  float numOfRevolutions = (inGameTime - epoch) / period;
+-  out_data.currentRevolutionFraction =
+-    numOfRevolutions - float(int(numOfRevolutions));
+-  if (out_data.currentRevolutionFraction < 0.0) {
+-    out_data.currentRevolutionFraction += 1.0;
+-  }
+-
+-  out_data.vertexRevolutionFraction = timeOffset / period;
++  vec2 numOfRevolutions = df64_div(df64_sub(inGameTime, in_epoch), in_period);
++  out_data.currentRevolutionFraction = df64_fract(numOfRevolutions);
++  out_data.vertexRevolutionFraction = in_timeOffset.x / in_period.x;
+   gl_Position = vec4(in_vertexData, 1.0);
+ }
+diff --git a/modules/space/shaders/keplertrails_vs_float.glsl b/modules/space/shaders/keplertrails_vs_float.glsl
+index e95792e..b1e579b 100644
+--- a/modules/space/shaders/keplertrails_vs_float.glsl
++++ b/modules/space/shaders/keplertrails_vs_float.glsl
+@@ -34,7 +34,11 @@
+ #include "osmaclinequads.glsl"
+ 
+ layout(location = 0) in vec3 in_position;
+-layout(location = 1) in vec3 in_orbitData; // 1: timeOffset, 2: epoch, 3: period
++// The times in seconds, each as two floats (high, low). One float has steps of 64 s at
++// today's J2000 time
++layout(location = 1) in vec2 in_timeOffset;
++layout(location = 2) in vec2 in_epoch;
++layout(location = 3) in vec2 in_period;
+ 
+ out Data {
+   vec4 viewSpacePosition;
+@@ -46,35 +50,28 @@ out Data {
+ uniform mat4 modelViewTransform_hi;
+ uniform mat4 modelViewTransform_lo;
+ uniform mat4 projectionTransform;
+-uniform float inGameTime;
++uniform vec2 inGameTime; // High, low
+ 
+ void main() {
+   vec3 position = in_position;
+-  vec3 orbitData = in_orbitData;
++  vec2 timeOffset = in_timeOffset;
++  vec2 epoch = in_epoch;
++  vec2 period = in_period;
+ #ifdef OSMAC_LINE_QUADS_VS
+   OsmacLineCorner osmacCorner;
+   if (osmacLineQuadPhase) {
+-    // The vertex layout: x, y, z (floats), padding, time, epoch, period (doubles)
++    // The vertex layout: x, y, z, padding, time, epoch, period (high and low each)
+     osmacCorner = osmacLineCorner();
+-    orbitData = vec3(
+-      osmacLineDouble(osmacCorner.vertex, 4),
+-      osmacLineDouble(osmacCorner.vertex, 6),
+-      osmacLineDouble(osmacCorner.vertex, 8)
+-    );
++    int v = osmacCorner.vertex;
++    timeOffset = vec2(osmacLineFloat(v, 4), osmacLineFloat(v, 5));
++    epoch = vec2(osmacLineFloat(v, 6), osmacLineFloat(v, 7));
++    period = vec2(osmacLineFloat(v, 8), osmacLineFloat(v, 9));
+   }
+ #endif
+-  float timeOffset = orbitData.x;
+-  float epoch = orbitData.y;
+-  float period = orbitData.z;
+-
+-  float nrOfRevolutions = (inGameTime - epoch) / period;
+-  float frac = float(int(nrOfRevolutions));
+-  out_data.periodFraction = nrOfRevolutions - frac;
+-  if (out_data.periodFraction < 0.0) {
+-    out_data.periodFraction += 1.0;
+-  }
+-
+-  out_data.offsetPeriods = timeOffset / period;
++  out_data.periodFraction = df64_fract(
++    df64_div(df64_sub(inGameTime, epoch), period)
++  );
++  out_data.offsetPeriods = timeOffset.x / period.x;
+ #ifdef OSMAC_LINE_QUADS_VS
+   if (osmacLineQuadPhase) {
+     out_data.viewSpacePosition = osmacLineExpand(
+diff --git a/shaders/df64.glsl b/shaders/df64.glsl
+index e4f14e1..8539310 100644
+--- a/shaders/df64.glsl
++++ b/shaders/df64.glsl
+@@ -124,6 +124,12 @@ vec2 df64_sqrt(vec2 a) {
+     return df64_twoSum(y, e.x * (x * 0.5));
+ }
+ 
++// The fraction of a df64 value, a - floor(a), in [0, 1)
++float df64_fract(vec2 a) {
++    precise float f = (a.x - floor(a.x)) + a.y;
++    return fract(f);
++}
++
+ // Convert a df64 to a single float
+ float df64_toFloat(vec2 a) {
+     return a.x + a.y;
+-- 
+2.54.0 (Apple Git-157)
+

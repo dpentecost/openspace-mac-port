@@ -1,0 +1,246 @@
+From d95b9de8b3008bbdd90093489166888a3ebf4946 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 14:38:31 -0500
+Subject: [PATCH 47/51] RenderableVectorField: LineWidth works where the driver
+ has 1 px lines only
+
+The arrows are drawn as line quads (osmaclinequads), built in the vertex shader in place
+of the geometry shader. OSMAC_LINE_QUADS=0 keeps the stock path.
+---
+ .../rendering/renderablevectorfield.cpp       |  44 ++++++--
+ .../volume/rendering/renderablevectorfield.h  |   3 +
+ modules/volume/shaders/vectorfield_fs.glsl    |   9 ++
+ .../volume/shaders/vectorfield_quads_vs.glsl  | 104 ++++++++++++++++++
+ 4 files changed, 151 insertions(+), 9 deletions(-)
+ create mode 100644 modules/volume/shaders/vectorfield_quads_vs.glsl
+
+diff --git a/modules/volume/rendering/renderablevectorfield.cpp b/modules/volume/rendering/renderablevectorfield.cpp
+index 82241d8..42cb873 100644
+--- a/modules/volume/rendering/renderablevectorfield.cpp
++++ b/modules/volume/rendering/renderablevectorfield.cpp
+@@ -35,6 +35,7 @@
+ #include <openspace/opengl/textureunit.h>
+ #include <openspace/rendering/renderengine.h>
+ #include <openspace/scripting/scriptengine.h>
++#include <openspace/util/updatestructures.h>
+ #include <algorithm>
+ #include <execution>
+ #include <numeric>
+@@ -443,12 +444,24 @@ void RenderableVectorField::initialize() {
+ }
+ 
+ void RenderableVectorField::initializeGL() {
+-    _program = global::renderEngine->buildRenderProgram(
+-        "Vectorfield",
+-        absPath("${MODULE_VOLUME}/shaders/vectorfield_vs.glsl"),
+-        absPath("${MODULE_VOLUME}/shaders/vectorfield_fs.glsl"),
+-        absPath("${MODULE_VOLUME}/shaders/vectorfield_gs.glsl")
+-    );
++    if (osmac::lines::enabled()) {
++        // osmac: the arrows as quads, so that LineWidth works where the driver has 1 px
++        // lines only. The vertex shader builds them; there is no geometry shader
++        _program = global::renderEngine->buildRenderProgram(
++            "VectorfieldQuads",
++            absPath("${MODULE_VOLUME}/shaders/vectorfield_quads_vs.glsl"),
++            absPath("${MODULE_VOLUME}/shaders/vectorfield_fs.glsl")
++        );
++        osmac::lines::updateUniformLocations(*_program, _osmacLine);
++    }
++    else {
++        _program = global::renderEngine->buildRenderProgram(
++            "Vectorfield",
++            absPath("${MODULE_VOLUME}/shaders/vectorfield_vs.glsl"),
++            absPath("${MODULE_VOLUME}/shaders/vectorfield_fs.glsl"),
++            absPath("${MODULE_VOLUME}/shaders/vectorfield_gs.glsl")
++        );
++    }
+ 
+     glCreateVertexArrays(1, &_vao);
+     glCreateBuffers(1, &_vectorFieldVbo);
+@@ -532,9 +545,22 @@ void RenderableVectorField::render(const RenderData& data, RendererTasks&) {
+         _program->setUniform(_uniformCache.colorTexture, colorUnit);
+     }
+ 
+-    glBindVertexArray(_vao);
+-    glLineWidth(_lineWidth);
+-    glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(_instances.size()));
++    if (osmac::lines::enabled()) {
++        // Three line segments (six vertices) per arrow
++        osmac::lines::setWidth(_osmacLine, _lineWidth, data.camera.projectionMatrix());
++        osmac::lines::draw(
++            _osmacLine,
++            { .vbo = _vectorFieldVbo, .strideFloats = sizeof(ArrowInstance) / sizeof(float) },
++            osmac::lines::Mode::Lines,
++            0,
++            static_cast<GLsizei>(6 * _instances.size())
++        );
++    }
++    else {
++        glBindVertexArray(_vao);
++        glLineWidth(_lineWidth);
++        glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(_instances.size()));
++    }
+     glBindVertexArray(0);
+     _program->deactivate();
+ }
+diff --git a/modules/volume/rendering/renderablevectorfield.h b/modules/volume/rendering/renderablevectorfield.h
+index 1cb751e..cf80967 100644
+--- a/modules/volume/rendering/renderablevectorfield.h
++++ b/modules/volume/rendering/renderablevectorfield.h
+@@ -26,6 +26,7 @@
+ #define __OPENSPACE_MODULE_VOLUME_RENDERABLEVECTORFIELD___H__
+ 
+ #include <openspace/rendering/renderable.h>
++#include <openspace/rendering/osmaclinequads.h>
+ 
+ #include <modules/volume/rawvolume.h>
+ #include <openspace/lua/luastate.h>
+@@ -119,6 +120,8 @@ private:
+         modelViewProjection, arrowScale, colorMode, magDomain, colorTexture, opacity,
+         fixedColor
+     ) _uniformCache;
++    /// osmac: the line quads' uniforms
++    osmac::lines::Uniforms _osmacLine;
+ 
+     struct ColorSettings : PropertyOwner {
+         explicit ColorSettings(const Dictionary& dictionary);
+diff --git a/modules/volume/shaders/vectorfield_fs.glsl b/modules/volume/shaders/vectorfield_fs.glsl
+index 53e1662..bdb6252 100644
+--- a/modules/volume/shaders/vectorfield_fs.glsl
++++ b/modules/volume/shaders/vectorfield_fs.glsl
+@@ -24,6 +24,12 @@
+ 
+ #include "fragment.glsl"
+ 
++// osmac: lines as quads (shaders/osmaclinequads.glsl)
++#if #{osmacLineQuads}
++#define OSMAC_LINE_QUADS_FS
++#endif
++#include "osmaclinequads.glsl"
++
+ in Data {
+   flat vec3 direction;
+   flat float magnitude;
+@@ -65,6 +71,9 @@ Fragment getFragment() {
+   }
+ 
+   frag.color.a *= opacity;
++#ifdef OSMAC_LINE_QUADS_FS
++  frag.color.a *= osmacLineCoverage();
++#endif
+   frag.depth = in_data.depth;
+   return frag;
+ }
+diff --git a/modules/volume/shaders/vectorfield_quads_vs.glsl b/modules/volume/shaders/vectorfield_quads_vs.glsl
+new file mode 100644
+index 0000000..0c537d9
+--- /dev/null
++++ b/modules/volume/shaders/vectorfield_quads_vs.glsl
+@@ -0,0 +1,104 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#version 460 core
++
++// osmac: the arrows of vectorfield_gs.glsl with their lines as quads
++// (shaders/osmaclinequads.glsl). Three segments, so six line vertices, per arrow; the
++// arrow's data comes from the buffer that vectorfield_vs.glsl has as attributes
++
++#include "powerscaling/powerscaling_vs.glsl"
++
++#define OSMAC_LINE_QUADS_VS
++#include "osmaclinequads.glsl"
++
++out Data {
++  flat vec3 direction;
++  flat float magnitude;
++  float depth;
++} out_data;
++
++uniform mat4 modelViewProjection;
++uniform float arrowScale;
++
++mat3 makeRotation(vec3 dir) {
++  vec3 x = normalize(dir);
++  // Pick an up vector that is not parallel to x. Avoids numerical instability issues
++  vec3 up = abs(x.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
++  vec3 y = normalize(cross(up, x));
++  vec3 z = cross(x, y);
++  return mat3(x, y, z);
++}
++
++float exponentialScale(float sliderValue, float minExp, float maxExp) {
++  // Normalize slider to 0-1
++  float t = (sliderValue - 1.0) / (100.0 - 1.0);
++
++  // Interpolate exponent
++  float exponent = minExp + t * (maxExp - minExp);
++
++  // Base-10 exponential
++  return pow(10.0, exponent);
++}
++
++vec3 arrowVec3(int arrow, int offset) {
++  return vec3(
++    osmacLineFloat(arrow, offset),
++    osmacLineFloat(arrow, offset + 1),
++    osmacLineFloat(arrow, offset + 2)
++  );
++}
++
++// The arrow is defined pointing along the +X direction
++//       x2
++//         \
++// x0 ---- x1
++//         /
++//       x3
++// Its lines are x0-x1, x1-x2 and x1-x3
++vec3 arrowPoint(int vertex) {
++  const vec3 Points[4] = vec3[4](
++    vec3(0.0), vec3(1.0, 0.0, 0.0), vec3(0.8, 0.1, 0.0), vec3(0.8, -0.1, 0.0)
++  );
++  const int Ends[6] = int[6](0, 1, 1, 2, 1, 3);
++
++  int arrow = vertex / 6;
++  // The min and max exponents are arbitrarily chosen, going from 1m resolution to ~3Mpc
++  float arrowLength = osmacLineFloat(arrow, 6) * exponentialScale(arrowScale, 1, 23.0);
++  mat3 rotationMatrix = makeRotation(arrowVec3(arrow, 3));
++  return arrowVec3(arrow, 0) + rotationMatrix * Points[Ends[vertex % 6]] * arrowLength;
++}
++
++void main() {
++  OsmacLineCorner corner = osmacLineCorner();
++  vec4 a = modelViewProjection * vec4(arrowPoint(corner.vertex), 1.0);
++  vec4 b = modelViewProjection * vec4(arrowPoint(corner.other), 1.0);
++  vec4 positionClipSpace = osmacLineExpandClip(a, b, b, corner);
++
++  int arrow = corner.vertex / 6;
++  out_data.direction = arrowVec3(arrow, 3);
++  out_data.magnitude = osmacLineFloat(arrow, 6);
++  out_data.depth = positionClipSpace.w;
++  gl_Position = z_normalization(positionClipSpace);
++}
+-- 
+2.54.0 (Apple Git-157)
+

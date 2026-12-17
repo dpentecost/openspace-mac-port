@@ -1,0 +1,89 @@
+From 30e417d0c0992f5f301d6d4711f3521ceb28e020 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Wed, 16 Dec 2026 15:03:10 -0500
+Subject: [PATCH 49/51] WebBrowser on macOS: the window resizes and its buttons
+ work while CEF runs
+
+CEF's message pump calls [NSApp run] and [NSApp stop:] on each CefDoMessageLoopWork when
+NSApp is not running, and under GLFW it never is. Each of those ended AppKit's mouse
+tracking, so with the in-window GUI the window could not be resized from its edges and its
+red, yellow and green buttons did nothing. NSApp now says it is running during that call,
+and the pump only takes and sends the waiting events.
+---
+ modules/webbrowser/src/cefhost.cpp | 38 ++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/modules/webbrowser/src/cefhost.cpp b/modules/webbrowser/src/cefhost.cpp
+index 9b95790..f7bd7f9 100644
+--- a/modules/webbrowser/src/cefhost.cpp
++++ b/modules/webbrowser/src/cefhost.cpp
+@@ -58,6 +58,8 @@ namespace {
+ 
+ #ifdef __APPLE__
+ #include <mach-o/dyld.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
+ #include <climits>
+ #include <cstdlib>
+ #endif // __APPLE__
+@@ -78,6 +80,33 @@ std::filesystem::path cefMacFrameworksDir() {
+     }
+     return OPENSPACE_CEF_MAC_FRAMEWORKS_DIR;
+ }
++
++namespace {
++    // macOS: while CEF does its message loop work, NSApp says that it is running. GLFW
++    // runs its own event loop, not [NSApp run], so without this CEF's message pump calls
++    // [NSApp run] and [NSApp stop:] every time (every frame). Each of those ends the mouse
++    // tracking that AppKit has going: the window could not be resized from its edges and
++    // its red, yellow and green buttons did nothing. With NSApp running, the pump takes
++    // the events that are waiting and sends them on, as GLFW does
++    bool isDoingCefWork = false;
++    BOOL (*originalIsRunning)(id, SEL) = nullptr;
++
++    BOOL isRunning(id self, SEL selector) {
++        return isDoingCefWork || originalIsRunning(self, selector);
++    }
++
++    void replaceIsRunning() {
++        Method method = class_getInstanceMethod(
++            objc_getClass("NSApplication"),
++            sel_registerName("isRunning")
++        );
++        if (method && !originalIsRunning) {
++            originalIsRunning = reinterpret_cast<BOOL (*)(id, SEL)>(
++                method_setImplementation(method, reinterpret_cast<IMP>(isRunning))
++            );
++        }
++    }
++} // namespace
+ #endif // __APPLE__
+ 
+ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging) {
+@@ -158,6 +187,9 @@ CefHost::CefHost(const std::string& helperLocation, bool enableRemoteDebugging)
+     if (!success) {
+         throw RuntimeError("Failed initializing CEF Browser");
+     }
++#ifdef __APPLE__
++    replaceIsRunning();
++#endif // __APPLE__
+     LDEBUG("Initializing CEF... done");
+ }
+ 
+@@ -171,7 +203,13 @@ CefHost::~CefHost() {
+ void CefHost::doMessageLoopWork() {
+     ZoneScoped;
+ 
++#ifdef __APPLE__
++    isDoingCefWork = true;
+     CefDoMessageLoopWork();
++    isDoingCefWork = false;
++#else // ^^^^ __APPLE__ // !__APPLE__ vvvv
++    CefDoMessageLoopWork();
++#endif // __APPLE__
+ }
+ 
+ } // namespace openspace
+-- 
+2.54.0 (Apple Git-157)
+
