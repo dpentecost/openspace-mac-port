@@ -86,6 +86,8 @@ The full texts are in the
 | The macOS port's own patches, scripts and packaging | \`$TAG\` | MIT | \`openspace-mac-port/\` |
 | OpenSpace | upstream \`${OPENSPACE_REF:0:10}\` + the port's patches | MIT (and its own third-party notices) | \`openspace/\` |
 | hn-88's OpenSpace-compat (fp64 emulation) | \`${COMPAT_REF:0:10}\` | MIT (OpenSpace's licence header in the files it adds) | \`openspace/\` |
+| KCollins's Gaussian splatting module (OpenSpace PR 4402, not merged upstream; P7g) | PR 4402 + the port's patches 0053–0054 | MIT (OpenSpace's licence header in its files) | \`openspace/\` |
+| ERFA (the IAU's SOFA routines for the Earth's orientation) | 2.0.1 | BSD-3-Clause | \`openspace-vcpkg-ports/erfa.txt\` |
 | The libraries built into OpenSpace (vcpkg ports: GDAL, curl, OpenSSL, PROJ, …) | per port | per port | \`openspace-vcpkg-ports/\` |
 | GLFW | \`${GLFW_REF:0:10}\` | zlib | \`glfw/\` |
 | SGCT | \`${SGCT_REF:0:10}\` | BSD-3-Clause | \`sgct/\` |

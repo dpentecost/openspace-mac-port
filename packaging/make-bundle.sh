@@ -32,7 +32,7 @@ LAUNCHER="${LAUNCHER:-$WORK/build/openspace-launcher-product/OpenSpaceLauncher}"
 BUNDLE_ID="${BUNDLE_ID:-com.davidpentecost.openspace-mac}"   # D4 (Dave, 2 Dec, on the consultant's suggestion)
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
 OSCOMMIT=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)
-VERSION="0.7.1"
+VERSION="0.8.0"
 
 grep -qE '^openspace-(product|gui) ' "$SRC/bin/OpenSpace.build" || {
   echo "$SRC/bin/OpenSpace is not a product build ($(cat "$SRC/bin/OpenSpace.build"))" >&2; exit 1; }
@@ -261,6 +261,11 @@ start_app "OpenSpace Desktop" desktop desktop authoring.json
 start_app "OpenSpace Dome" dome dome "$DOME_CONFIG"
 
 # --- README and licences (step 8.1) ---------------------------------------------------------
+# P8r: figures still to be measured are marked PENDING-P8R in the README; such a bundle is for
+# measuring only (ALLOW_PENDING=1), never for the transfer to the Air.
+if grep -q "PENDING-P8R" "$REPO/packaging/README.md" && [ "${ALLOW_PENDING:-0}" != 1 ]; then
+    echo "make-bundle: packaging/README.md still has PENDING-P8R; set ALLOW_PENDING=1 for a measuring build" >&2; exit 1
+fi
 sed -e "s|@AIR_LINE@|${AIR_LINE:-}|" \
     -e "s|@REPORT_LINE@|${REPORT_LINE:-E-mail dave.pentecost@gmail.com.}|" \
     "$REPO/packaging/README.md" > "$RES/README.md"

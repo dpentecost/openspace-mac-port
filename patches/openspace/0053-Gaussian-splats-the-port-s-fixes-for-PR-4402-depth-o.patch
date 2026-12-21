@@ -1,0 +1,1087 @@
+From 11b1d460a0d35dc08338912bfb456951be5f9e20 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Thu, 17 Dec 2026 17:33:11 -0500
+Subject: [PATCH] Gaussian splats: the port's fixes for PR 4402 (depth, one
+ sort a frame, culling, loader)
+
+P7g trial (STUDY-SPLAT.md section 2). On top of PR 4402 as it is (the previous patch):
+
+1. Depth: the fragment shader writes the view distance (frag.depth = -vViewPos.z), which
+   renderframebuffer_fs normalises, and the vertex shader puts the clip position through
+   z_normalization, as #4381 did to line_vs and sphere_vs. gl_FragCoord.z decoded as a
+   few centimetres, so the splats drew over everything. Every Fragment field is set (the
+   PR left blend, forceFboRendering, disableLDR2HDR and disableDepthNormalization unset).
+2. Sorting: one sort a frame, in update(), by squared distance from the camera in model
+   space; an LSD radix sort (4 x 8 bits) on the float bits, back to front; one upload a
+   frame, and none when neither the camera nor the node has moved (update() runs more
+   than once a frame). render() only draws, so every cube face uses the same order. Was std::sort by
+   view z and an upload in every render() call (each face).
+3. Culling: no sort and no draw when the bounding sphere is under one pixel (the largest
+   focal length of the previous frame's faces) or more than 120 degrees behind the view
+   direction; render() also skips a face whose frustum misses the sphere.
+4. The loader reads each property's type from the header (char to double), refuses
+   ASCII, big-endian, list properties, an element before the vertices, missing 3DGS
+   fields and a short file, and reads in blocks of 64k vertices.
+5. ShDegree and EnableFrustumCulling removed (declared, never used). The DC colour is
+   clamped to 0-1. Blend and depth state restored through the state cache. Straight alpha
+   (SRC_ALPHA, ONE_MINUS_SRC_ALPHA; alpha ONE, ONE_MINUS_SRC_ALPHA), as the other
+   transparent renderables: renderframebuffer_fs encodes colour for the HDR buffer, so
+   premultiplied colour doesn't blend linearly. Its own Opacity property, which shadowed
+   Renderable's, removed: Renderable's Opacity is exposed and used, with its fading.
+6. Brightness: a float property, 0-2, default 1, multiplying the colour.
+7. OSMAC_SPLAT_LOG=<file>: per frame and node (<file>.<address>),
+   "S,<unix s>,<sort ms>,<splats sorted>,<faces drawn the previous frame>". Off unless set,
+   as 0033's OSMAC_FRAME_LOG.
+8. Found in the trial: "#version __CONTEXT__" isn't substituted at our pin (upstream removed
+   the other OpenGL versions' code paths), so the vertex shader didn't compile; now
+   "#version 460 core" as the port's other shaders. And as the reference rasteriser: no
+   splat nearer than 0.2 m, the Jacobian taken at a point clamped to 1.3 times the face's
+   frustum (off-centre faces: the bounds from the projection matrix), the quad's radius at
+   most the face's size. Without them, splats next to the camera filled whole faces.
+
+Port: P7g trial only (patches/openspace-p7g/), not the main series.
+---
+ .../gaussian_splat.asset                      |   4 +-
+ .../gaussiansplattingmodule.cpp               |   2 +-
+ .../rendering/renderablegaussiansplat.cpp     | 614 ++++++++++++------
+ .../rendering/renderablegaussiansplat.h       |  44 +-
+ .../gaussiansplatting/shaders/splat_fs.glsl   |  15 +-
+ .../gaussiansplatting/shaders/splat_vs.glsl   |  46 +-
+ 6 files changed, 506 insertions(+), 219 deletions(-)
+
+diff --git a/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
+index a46fb2d..8d81866 100644
+--- a/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
++++ b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
+@@ -51,9 +51,7 @@ local GardenTable = {
+         Type = "RenderableGaussianSplat",
+         FilePath = splatPly .. "/mipnerf360_garden_crop_table.ply",
+         Opacity = 1.0,
+-        ScaleMultiplier = 1.0,
+-        ShDegree = 0,
+-        EnableFrustumCulling = true
++        ScaleMultiplier = 1.0
+     },
+     GUI = {
+         Name = "Garden Table Gaussian Splat (3DGS)",
+diff --git a/modules/gaussiansplatting/gaussiansplattingmodule.cpp b/modules/gaussiansplatting/gaussiansplattingmodule.cpp
+index d6cfd0c..fba52c0 100644
+--- a/modules/gaussiansplatting/gaussiansplattingmodule.cpp
++++ b/modules/gaussiansplatting/gaussiansplattingmodule.cpp
+@@ -45,4 +45,4 @@ void GaussianSplattingModule::internalInitialize(const Dictionary&) {
+     fRenderable->registerClass<RenderableGaussianSplat>("RenderableGaussianSplat");
+ }
+ 
+-} // namespace openspace
+\ No newline at end of file
++} // namespace openspace
+diff --git a/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp b/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
+index 28f8f75..0880ec5 100644
+--- a/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
++++ b/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
+@@ -28,13 +28,18 @@
+ #include <openspace/engine/globals.h>
+ #include <openspace/filesystem/filesystem.h>
+ #include <openspace/logging/logmanager.h>
++#include <openspace/navigation/navigationhandler.h>
++#include <openspace/camera/camera.h>
++#include <openspace/opengl/openglstatecache.h>
+ #include <openspace/opengl/programobject.h>
+ #include <openspace/rendering/renderengine.h>
+ #include <openspace/util/updatestructures.h>
+-#include <glm/gtc/matrix_transform.hpp>
+ #include <glm/gtc/quaternion.hpp>
+ #include <algorithm>
++#include <array>
++#include <chrono>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <format>
+ #include <fstream>
+@@ -47,24 +52,13 @@ namespace {
+     constexpr std::string_view _loggerCat = "RenderableGaussianSplat";
+     constexpr float SH_C0 = 0.28209479177387814f;
+ 
+-constexpr openspace::StringPropertyInfo FilePathInfo = {
++    constexpr openspace::StringPropertyInfo FilePathInfo = {
+         .identifier = "FilePath",
+         .name = "File Path",
+         .description = "The file path to the binary .ply Gaussian Splat dataset.",
+         .visibility = openspace::Visibility::User
+     };
+ 
+-    constexpr openspace::FloatPropertyInfo OpacityInfo = {
+-        .identifier = "Opacity",
+-        .name = "Opacity",
+-        .description = "Global opacity multiplier for all splats.",
+-        .visibility = openspace::Visibility::NoviceUser,
+-        .defaults = {
+-            .value = 1.0f,
+-            .minMax = { .min = 0.0f, .max = 1.0f }
+-        }
+-    };
+-
+     constexpr openspace::FloatPropertyInfo ScaleMultiplierInfo = {
+         .identifier = "ScaleMultiplier",
+         .name = "Scale Multiplier",
+@@ -76,42 +70,79 @@ constexpr openspace::StringPropertyInfo FilePathInfo = {
+         }
+     };
+ 
+-    constexpr openspace::IntPropertyInfo ShDegreeInfo = {
+-        .identifier = "ShDegree",
+-        .name = "Spherical Harmonics Degree",
+-        .description = "Active spherical harmonics degree (0-3) for view-dependent color.",
+-        .visibility = openspace::Visibility::AdvancedUser,
++    constexpr openspace::FloatPropertyInfo BrightnessInfo = {
++        .identifier = "Brightness",
++        .name = "Brightness",
++        .description = "Multiplies the colour of every splat. A capture carries the "
++            "daylight of its day; lower values suit a sunrise or sunset.",
++        .visibility = openspace::Visibility::NoviceUser,
+         .defaults = {
+-            .value = 0,
+-            .minMax = { .min = 0, .max = 3 }
++            .value = 1.0f,
++            .minMax = { .min = 0.0f, .max = 2.0f }
+         }
+     };
+ 
+-    constexpr openspace::BoolPropertyInfo FrustumCullingInfo = {
+-        .identifier = "EnableFrustumCulling",
+-        .name = "Enable Frustum Culling",
+-        .description = "Culls splats outside the view frustum during depth sorting.",
+-        .visibility = openspace::Visibility::AdvancedUser,
+-        .defaults = {
+-            .value = true
+-        }
+-    };
+     struct [[codegen::Dictionary(RenderableGaussianSplat)]] Parameters {
+         // [[codegen::verbatim(FilePathInfo.description)]]
+         std::filesystem::path filePath;
+ 
+-        // [[codegen::verbatim(OpacityInfo.description)]]
+-        std::optional<float> opacity [[codegen::inrange(0.0, 1.0)]];
+-
+         // [[codegen::verbatim(ScaleMultiplierInfo.description)]]
+         std::optional<float> scaleMultiplier [[codegen::greater(0.0)]];
+ 
+-        // [[codegen::verbatim(ShDegreeInfo.description)]]
+-        std::optional<int> shDegree [[codegen::inrange(0, 3)]];
+-
+-        // [[codegen::verbatim(FrustumCullingInfo.description)]]
+-        std::optional<bool> enableFrustumCulling;
++        // [[codegen::verbatim(BrightnessInfo.description)]]
++        std::optional<float> brightness [[codegen::inrange(0.0, 2.0)]];
+     };
++
++    // The .ply scalar types and their sizes; 0 for a name that isn't one
++    enum class PlyType { Int8, UInt8, Int16, UInt16, Int32, UInt32, Float32, Float64 };
++
++    bool plyType(const std::string& name, PlyType& type, size_t& size) {
++        struct T { const char* n; PlyType t; size_t s; };
++        static constexpr std::array<T, 16> Types = {{
++            { "char", PlyType::Int8, 1 }, { "int8", PlyType::Int8, 1 },
++            { "uchar", PlyType::UInt8, 1 }, { "uint8", PlyType::UInt8, 1 },
++            { "short", PlyType::Int16, 2 }, { "int16", PlyType::Int16, 2 },
++            { "ushort", PlyType::UInt16, 2 }, { "uint16", PlyType::UInt16, 2 },
++            { "int", PlyType::Int32, 4 }, { "int32", PlyType::Int32, 4 },
++            { "uint", PlyType::UInt32, 4 }, { "uint32", PlyType::UInt32, 4 },
++            { "float", PlyType::Float32, 4 }, { "float32", PlyType::Float32, 4 },
++            { "double", PlyType::Float64, 8 }, { "float64", PlyType::Float64, 8 }
++        }};
++        for (const T& t : Types) {
++            if (name == t.n) {
++                type = t.t;
++                size = t.s;
++                return true;
++            }
++        }
++        return false;
++    }
++
++    // Reads one little-endian value of the given type as a float. The Mac is little-endian
++    float readAs(const char* p, PlyType type) {
++        switch (type) {
++            case PlyType::Int8:    { int8_t v;   std::memcpy(&v, p, 1); return v; }
++            case PlyType::UInt8:   { uint8_t v;  std::memcpy(&v, p, 1); return v; }
++            case PlyType::Int16:   { int16_t v;  std::memcpy(&v, p, 2); return v; }
++            case PlyType::UInt16:  { uint16_t v; std::memcpy(&v, p, 2); return v; }
++            case PlyType::Int32:   { int32_t v;  std::memcpy(&v, p, 4); return float(v); }
++            case PlyType::UInt32:  { uint32_t v; std::memcpy(&v, p, 4); return float(v); }
++            case PlyType::Float32: { float v;    std::memcpy(&v, p, 4); return v; }
++            case PlyType::Float64: { double v;   std::memcpy(&v, p, 8); return float(v); }
++        }
++        return 0.f;
++    }
++
++    // osmac: OSMAC_SPLAT_LOG=<file>: one line per frame and splat node,
++    // "S,<unix s>,<sort ms>,<splats sorted>,<faces drawn in the previous frame>". Off
++    // unless set, as 0033's OSMAC_FRAME_LOG
++    const char* timingLogPath() {
++        static const char* Path = [] {
++            const char* f = std::getenv("OSMAC_SPLAT_LOG");
++            return (f && *f) ? f : nullptr;
++        }();
++        return Path;
++    }
+ } // namespace
+ 
+ #include "renderablegaussiansplat_codegen.cpp"
+@@ -125,10 +156,8 @@ Documentation RenderableGaussianSplat::Documentation() {
+ RenderableGaussianSplat::RenderableGaussianSplat(const Dictionary& dictionary)
+     : Renderable(dictionary)
+     , _filePath(FilePathInfo)
+-    , _opacity(OpacityInfo)
+     , _scaleMultiplier(ScaleMultiplierInfo)
+-    , _shDegree(ShDegreeInfo)
+-    , _enableFrustumCulling(FrustumCullingInfo)
++    , _brightness(BrightnessInfo)
+ {
+     const Parameters p = codegen::bake<Parameters>(dictionary);
+ 
+@@ -140,17 +169,20 @@ RenderableGaussianSplat::RenderableGaussianSplat(const Dictionary& dictionary)
+     });
+     addProperty(_filePath);
+ 
+-    _opacity = p.opacity.value_or(_opacity);
+-    addProperty(_opacity);
++    // Renderable's own Opacity (read from the asset by Renderable), with its fading
++    addProperty(Fadeable::_opacity);
+ 
+     _scaleMultiplier = p.scaleMultiplier.value_or(_scaleMultiplier);
+     addProperty(_scaleMultiplier);
+ 
+-    _shDegree = p.shDegree.value_or(_shDegree);
+-    addProperty(_shDegree);
++    _brightness = p.brightness.value_or(_brightness);
++    addProperty(_brightness);
++}
+ 
+-    _enableFrustumCulling = p.enableFrustumCulling.value_or(_enableFrustumCulling);
+-    addProperty(_enableFrustumCulling);
++RenderableGaussianSplat::~RenderableGaussianSplat() {
++    if (_timingLog) {
++        std::fclose(_timingLog);
++    }
+ }
+ 
+ void RenderableGaussianSplat::initializeGL() {
+@@ -164,6 +196,15 @@ void RenderableGaussianSplat::initializeGL() {
+     glGenBuffers(1, &_splatSsbo);
+     glGenBuffers(1, &_sortedIndexSsbo);
+ 
++    if (timingLogPath()) {
++        // One file per node: the identifier isn't known here, so the address separates them
++        const std::string path = std::format(
++            "{}.{}", timingLogPath(), reinterpret_cast<uintptr_t>(this)
++        );
++        _timingLog = std::fopen(path.c_str(), "w");
++        LINFO(std::format("Splat timing log {} {}", path, _timingLog ? "open" : "FAILED"));
++    }
++
+     loadPlyFile(absPath(_filePath.value()));
+ }
+ 
+@@ -185,23 +226,43 @@ void RenderableGaussianSplat::deinitializeGL() {
+     _shaderProgram = nullptr;
+ }
+ 
+-void RenderableGaussianSplat::loadPlyFile(const std::filesystem::path& path) {
++bool RenderableGaussianSplat::loadPlyFile(const std::filesystem::path& path) {
+     std::ifstream file(path, std::ios::binary);
+     if (!file.is_open()) {
+         LERROR(std::format("Failed to open Gaussian splat PLY file: {}", path));
+-        return;
++        return false;
+     }
+ 
++    struct Property {
++        std::string name;
++        PlyType type = PlyType::Float32;
++        size_t offset = 0;
++    };
++
+     std::string line;
++    std::getline(file, line);
++    if (!line.empty() && line.back() == '\r') {
++        line.pop_back();
++    }
++    if (line != "ply") {
++        LERROR(std::format("Not a .ply file: {}", path));
++        return false;
++    }
++
+     size_t vertexCount = 0;
+     bool isBinaryLittleEndian = false;
+-    std::vector<std::string> propertyNames;
++    bool inVertex = false;
++    bool seenVertex = false;
++    bool headerDone = false;
++    std::vector<Property> props;
++    size_t stride = 0;
+ 
+     while (std::getline(file, line)) {
+         if (!line.empty() && line.back() == '\r') {
+             line.pop_back();
+         }
+         if (line == "end_header") {
++            headerDone = true;
+             break;
+         }
+         std::istringstream iss(line);
+@@ -214,160 +275,212 @@ void RenderableGaussianSplat::loadPlyFile(const std::filesystem::path& path) {
+         }
+         else if (token == "element") {
+             std::string elemType;
+-            iss >> elemType;
++            size_t n = 0;
++            iss >> elemType >> n;
+             if (elemType == "vertex") {
+-                iss >> vertexCount;
++                vertexCount = n;
++                inVertex = true;
++                seenVertex = true;
++            }
++            else {
++                // Elements after the vertices don't matter; one before them would have to
++                // be skipped, and the splat files written by 3DGS tools have none
++                if (!seenVertex && n > 0) {
++                    LERROR(std::format(
++                        "Unsupported PLY: element '{}' before the vertices in {}",
++                        elemType, path
++                    ));
++                    return false;
++                }
++                inVertex = false;
+             }
+         }
+-        else if (token == "property") {
+-            std::string propType, propName;
++        else if (token == "property" && inVertex) {
++            std::string propType;
++            std::string propName;
+             iss >> propType >> propName;
+-            propertyNames.push_back(propName);
++            Property prop;
++            size_t size = 0;
++            if (propType == "list" || !plyType(propType, prop.type, size)) {
++                LERROR(std::format(
++                    "Unsupported PLY property type '{}' ({}) in {}", propType, propName, path
++                ));
++                return false;
++            }
++            prop.name = propName;
++            prop.offset = stride;
++            stride += size;
++            props.push_back(prop);
+         }
+     }
+ 
+-    if (!isBinaryLittleEndian || vertexCount == 0 || propertyNames.empty()) {
+-        LERROR(std::format("Unsupported or empty PLY format in: {}", path));
+-        return;
++    if (!headerDone || !isBinaryLittleEndian || vertexCount == 0 || props.empty()) {
++        LERROR(std::format(
++            "Unsupported or empty PLY (binary little-endian vertices needed): {}", path
++        ));
++        return false;
+     }
+ 
+-    auto findPropIndex = [&](const std::string& name) -> int {
+-        auto it = std::find(propertyNames.begin(), propertyNames.end(), name);
+-        return (it != propertyNames.end()) ?
+-            static_cast<int>(std::distance(propertyNames.begin(), it)) : -1;
++    auto find = [&](const std::string& name) -> const Property* {
++        auto it = std::find_if(
++            props.begin(), props.end(),
++            [&name](const Property& p) { return p.name == name; }
++        );
++        return it != props.end() ? &*it : nullptr;
+     };
+ 
+-    const int idxX = findPropIndex("x");
+-    const int idxY = findPropIndex("y");
+-    const int idxZ = findPropIndex("z");
+-    const int idxDc0 = findPropIndex("f_dc_0");
+-    const int idxDc1 = findPropIndex("f_dc_1");
+-    const int idxDc2 = findPropIndex("f_dc_2");
+-    const int idxOpacity = findPropIndex("opacity");
+-    const int idxScale0 = findPropIndex("scale_0");
+-    const int idxScale1 = findPropIndex("scale_1");
+-    const int idxScale2 = findPropIndex("scale_2");
+-    const int idxRot0 = findPropIndex("rot_0");
+-    const int idxRot1 = findPropIndex("rot_1");
+-    const int idxRot2 = findPropIndex("rot_2");
+-    const int idxRot3 = findPropIndex("rot_3");
+-
+-    if (idxX < 0 || idxY < 0 || idxZ < 0 || idxOpacity < 0 ||
+-        idxScale0 < 0 || idxRot0 < 0)
+-    {
+-        LERROR(std::format("PLY file missing required 3DGS attributes: {}", path));
+-        return;
++    const std::array<const char*, 14> Required = {
++        "x", "y", "z", "opacity", "scale_0", "scale_1", "scale_2",
++        "rot_0", "rot_1", "rot_2", "rot_3", "f_dc_0", "f_dc_1", "f_dc_2"
++    };
++    std::array<const Property*, 14> p = {};
++    for (size_t i = 0; i < Required.size(); i++) {
++        p[i] = find(Required[i]);
++        if (!p[i]) {
++            LERROR(std::format(
++                "PLY file missing the 3DGS attribute '{}': {}", Required[i], path
++            ));
++            return false;
++        }
+     }
+ 
+-    const size_t floatsPerVertex = propertyNames.size();
+-    std::vector<float> rawVertexData(floatsPerVertex);
+-
+-    _cpuSplats.clear();
+-    _cpuSplats.reserve(vertexCount);
+-
+-    for (size_t i = 0; i < vertexCount; ++i) {
+-        file.read(
+-            reinterpret_cast<char*>(rawVertexData.data()),
+-            floatsPerVertex * sizeof(float)
+-        );
+-        if (!file) {
+-            break;
++    std::vector<GaussianSplatGPU> splats;
++    std::vector<glm::vec3> positions;
++    splats.reserve(vertexCount);
++    positions.reserve(vertexCount);
++
++    // Read in blocks of 64k vertices, not one read per vertex
++    constexpr size_t Block = 65536;
++    std::vector<char> buffer(Block * stride);
++    glm::vec3 lo = glm::vec3(std::numeric_limits<float>::max());
++    glm::vec3 hi = glm::vec3(-std::numeric_limits<float>::max());
++
++    for (size_t first = 0; first < vertexCount; first += Block) {
++        const size_t n = std::min(Block, vertexCount - first);
++        file.read(buffer.data(), static_cast<std::streamsize>(n * stride));
++        if (static_cast<size_t>(file.gcount()) != n * stride) {
++            LERROR(std::format(
++                "PLY file ends after {} of {} vertices: {}", first, vertexCount, path
++            ));
++            return false;
+         }
++        for (size_t i = 0; i < n; i++) {
++            const char* v = buffer.data() + i * stride;
++            auto get = [v](const Property* prop) { return readAs(v + prop->offset, prop->type); };
+ 
+-        GaussianSplatGPU splat{};
+-        splat.position = glm::vec4(
+-            rawVertexData[idxX],
+-            rawVertexData[idxY],
+-            rawVertexData[idxZ],
+-            1.0f
+-        );
++            GaussianSplatGPU splat{};
++            const glm::vec3 pos = glm::vec3(get(p[0]), get(p[1]), get(p[2]));
++            splat.position = glm::vec4(pos, 1.f);
+ 
+-        if (idxDc0 >= 0 && idxDc1 >= 0 && idxDc2 >= 0) {
+             splat.color_dc = glm::vec4(
+-                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc0]),
+-                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc1]),
+-                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc2]),
+-                1.0f
++                std::clamp(0.5f + SH_C0 * get(p[11]), 0.f, 1.f),
++                std::clamp(0.5f + SH_C0 * get(p[12]), 0.f, 1.f),
++                std::clamp(0.5f + SH_C0 * get(p[13]), 0.f, 1.f),
++                1.f
+             );
+-        }
+-        else {
+-            splat.color_dc = glm::vec4(1.0f);
+-        }
+-
+-        const float rawOp = rawVertexData[idxOpacity];
+-        const float alpha = 1.0f / (1.0f + std::exp(-rawOp));
+-
+-        const glm::vec3 scale(
+-            std::exp(rawVertexData[idxScale0]),
+-            std::exp(rawVertexData[idxScale1]),
+-            std::exp(rawVertexData[idxScale2])
+-        );
+ 
+-        glm::quat q(
+-            rawVertexData[idxRot0],
+-            rawVertexData[idxRot1],
+-            rawVertexData[idxRot2],
+-            rawVertexData[idxRot3]
+-        );
+-        q = glm::normalize(q);
++            const float alpha = 1.f / (1.f + std::exp(-get(p[3])));
++            const glm::vec3 scale = glm::vec3(
++                std::exp(get(p[4])), std::exp(get(p[5])), std::exp(get(p[6]))
++            );
++            const glm::quat q = glm::normalize(
++                glm::quat(get(p[7]), get(p[8]), get(p[9]), get(p[10]))
++            );
+ 
+-        const glm::mat3 R = glm::mat3_cast(q);
+-        const glm::mat3 S = glm::mat3(
+-            scale.x, 0.0f, 0.0f,
+-            0.0f, scale.y, 0.0f,
+-            0.0f, 0.0f, scale.z
+-        );
+-        const glm::mat3 M = R * S;
+-        const glm::mat3 Sigma = M * glm::transpose(M);
++            const glm::mat3 R = glm::mat3_cast(q);
++            const glm::mat3 S = glm::mat3(
++                scale.x, 0.f, 0.f,
++                0.f, scale.y, 0.f,
++                0.f, 0.f, scale.z
++            );
++            const glm::mat3 M = R * S;
++            const glm::mat3 Sigma = M * glm::transpose(M);
+ 
+-        splat.cov3d_col0 = glm::vec4(
+-            Sigma[0][0], Sigma[0][1], Sigma[0][2], Sigma[1][1]
+-        );
+-        splat.cov3d_col1 = glm::vec4(
+-            Sigma[1][2], Sigma[2][2], alpha, 0.0f
+-        );
++            splat.cov3d_col0 = glm::vec4(
++                Sigma[0][0], Sigma[0][1], Sigma[0][2], Sigma[1][1]
++            );
++            splat.cov3d_col1 = glm::vec4(Sigma[1][2], Sigma[2][2], alpha, 0.f);
+ 
+-        _cpuSplats.push_back(splat);
++            splats.push_back(splat);
++            positions.push_back(pos);
++            lo = glm::min(lo, pos);
++            hi = glm::max(hi, pos);
++        }
+     }
+ 
+-    _sortedIndices.resize(_cpuSplats.size());
++    _cpuSplats = std::move(splats);
++    _positions = std::move(positions);
++    const size_t count = _cpuSplats.size();
++    _keys.resize(count);
++    _keysTmp.resize(count);
++    _indicesTmp.resize(count);
++    _sortedIndices.resize(count);
+     std::iota(_sortedIndices.begin(), _sortedIndices.end(), 0u);
+-    _dataDirty = true;
+ 
+-    LINFO(std::format("Loaded {} Gaussian splats from {}", _cpuSplats.size(), path));
+-}
+-
+-void RenderableGaussianSplat::sortSplatsByDepth(const glm::dmat4& modelViewTransform) {
+-    const size_t count = _cpuSplats.size();
+-    if (count == 0) {
+-        return;
++    _boundsCenter = 0.5f * (lo + hi);
++    float r2 = 0.f;
++    for (const glm::vec3& pos : _positions) {
++        const glm::vec3 d = pos - _boundsCenter;
++        r2 = std::max(r2, glm::dot(d, d));
+     }
++    // The splats' own extent (3 sigma) reaches a little past their centres
++    _boundsRadius = std::sqrt(r2) * 1.05f + 1.f;
++    setBoundingSphere(glm::length(_boundsCenter) + _boundsRadius);
++    setInteractionSphere(_boundsRadius);
++    _dataDirty = true;
+ 
+-    const double m02 = modelViewTransform[0][2];
+-    const double m12 = modelViewTransform[1][2];
+-    const double m22 = modelViewTransform[2][2];
+-    const double m32 = modelViewTransform[3][2];
++    LINFO(std::format(
++        "Loaded {} Gaussian splats from {}, {} properties of {} bytes a vertex",
++        count, path, props.size(), stride
++    ));
++    return true;
++}
+ 
+-    std::vector<float> depths(count);
+-    for (size_t i = 0; i < count; ++i) {
+-        const glm::vec4& p = _cpuSplats[i].position;
+-        depths[i] = static_cast<float>(
+-            m02 * p.x + m12 * p.y + m22 * p.z + m32
+-        );
++void RenderableGaussianSplat::sortBackToFront(const glm::vec3& cam) {
++    const size_t count = _positions.size();
++
++    // The key is the squared distance as a float's bits: for non-negative floats the bits
++    // order as the values do. Inverted, so that an ascending sort is back to front
++    for (size_t i = 0; i < count; i++) {
++        const glm::vec3 d = _positions[i] - cam;
++        const float d2 = glm::dot(d, d);
++        uint32_t bits;
++        std::memcpy(&bits, &d2, 4);
++        _keys[i] = ~bits;
++        _sortedIndices[i] = static_cast<uint32_t>(i);
+     }
+ 
+-    std::iota(_sortedIndices.begin(), _sortedIndices.end(), 0u);
+-
+-    std::sort(
+-        _sortedIndices.begin(),
+-        _sortedIndices.end(),
+-        [&depths](uint32_t a, uint32_t b) {
+-            return depths[a] < depths[b];
++    // LSD radix sort, four passes of 8 bits; stable, so equal keys keep their file order
++    uint32_t* keys = _keys.data();
++    uint32_t* keysOut = _keysTmp.data();
++    uint32_t* idx = _sortedIndices.data();
++    uint32_t* idxOut = _indicesTmp.data();
++    for (int shift = 0; shift < 32; shift += 8) {
++        std::array<uint32_t, 257> hist = {};
++        for (size_t i = 0; i < count; i++) {
++            hist[((keys[i] >> shift) & 0xFF) + 1]++;
+         }
+-    );
++        if (hist[1 + ((keys[0] >> shift) & 0xFF)] == count) {
++            continue;  // every key has the same byte here: nothing to move
++        }
++        for (int b = 0; b < 256; b++) {
++            hist[b + 1] += hist[b];
++        }
++        for (size_t i = 0; i < count; i++) {
++            const uint32_t b = (keys[i] >> shift) & 0xFF;
++            const uint32_t to = hist[b]++;
++            keysOut[to] = keys[i];
++            idxOut[to] = idx[i];
++        }
++        std::swap(keys, keysOut);
++        std::swap(idx, idxOut);
++    }
++    if (idx != _sortedIndices.data()) {
++        std::memcpy(_sortedIndices.data(), idx, count * sizeof(uint32_t));
++    }
+ }
+ 
+-void RenderableGaussianSplat::update(const UpdateData&) {
++void RenderableGaussianSplat::update(const UpdateData& data) {
+     if (_dataDirty && !_cpuSplats.empty()) {
+         glBindBuffer(GL_SHADER_STORAGE_BUFFER, _splatSsbo);
+         glBufferData(
+@@ -381,26 +494,88 @@ void RenderableGaussianSplat::update(const UpdateData&) {
+         glBufferData(
+             GL_SHADER_STORAGE_BUFFER,
+             _sortedIndices.size() * sizeof(uint32_t),
+-            _sortedIndices.data(),
++            nullptr,
+             GL_DYNAMIC_DRAW
+         );
+ 
+         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+         _dataDirty = false;
++        _haveLastUpdate = false;  // a new file: sort again
+     }
+-}
+ 
+-void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
+-    if (_cpuSplats.empty() || !_shaderProgram) {
++    const Camera* camera = global::navigationHandler->camera();
++    if (_positions.empty() || !camera) {
++        _drawThisFrame = false;
+         return;
+     }
+ 
+-    const glm::dmat4 modelTransform = calcModelTransform(data);
+-    const glm::dmat4 modelViewTransform =
+-        data.camera.combinedViewMatrix() * modelTransform;
+-    const glm::mat4 projectionTransform = data.camera.projectionMatrix();
++    // The camera in model space: the model transform is translation * rotation * scale
++    const TransformData& t = data.modelTransform;
++    const glm::dvec3 camWorld = camera->position();
++    const glm::dvec3 camModel =
++        (glm::transpose(t.rotation) * (camWorld - t.translation)) / t.scale;
++    const glm::dvec3 viewWorld = camera->viewDirectionWorldSpace();
++
++    // OpenSpace calls update() more than once a frame; and a still camera needs no new
++    // order. Nothing to do if neither the camera nor the node has moved since the last call
++    if (_haveLastUpdate && camModel == _lastCamModel && viewWorld == _lastViewWorld &&
++        t.rotation == _lastRotation)
++    {
++        return;
++    }
++    _haveLastUpdate = true;
++    _lastCamModel = camModel;
++    _lastViewWorld = viewWorld;
++    _lastRotation = t.rotation;
++
++    const int facesDrawn = _facesDrawn;
++    _facesDrawn = 0;
++    if (_focalPxFrame > 0.f) {
++        _focalPx = _focalPxFrame;
++        _focalPxFrame = 0.f;
++    }
++    _drawThisFrame = false;
++
++    // Culling. Under one pixel: the bounding sphere's projected radius
++    const glm::dvec3 toCenter = glm::dvec3(_boundsCenter) - camModel;
++    const double dist = glm::length(toCenter);
++    const double radius = static_cast<double>(_boundsRadius);
++    const bool inside = dist <= radius;
++    if (!inside) {
++        const double pixels = static_cast<double>(_focalPx) * radius / dist;
++        if (pixels < 1.0) {
++            if (_timingLog) {
++                std::fprintf(_timingLog, "S,%.6f,0,0,%d\n",
++                    std::chrono::duration<double>(
++                        std::chrono::system_clock::now().time_since_epoch()
++                    ).count(), facesDrawn);
++            }
++            return;
++        }
++        // Behind the camera: the whole sphere more than 120 degrees from the view
++        // direction. 120, not 90, so the dome's tilt and the side faces are covered;
++        // render() also tests each face's frustum
++        const glm::dvec3 viewModel = glm::normalize(
++            glm::transpose(t.rotation) * viewWorld / t.scale
++        );
++        const double cosAngle = glm::dot(toCenter / dist, viewModel);
++        const double angle = std::acos(std::clamp(cosAngle, -1.0, 1.0));
++        const double halfSize = std::asin(std::min(1.0, radius / dist));
++        if (angle - halfSize > glm::radians(120.0)) {
++            if (_timingLog) {
++                std::fprintf(_timingLog, "S,%.6f,0,0,%d\n",
++                    std::chrono::duration<double>(
++                        std::chrono::system_clock::now().time_since_epoch()
++                    ).count(), facesDrawn);
++            }
++            return;
++        }
++    }
+ 
+-    sortSplatsByDepth(modelViewTransform);
++    // One sort a frame, by distance from the camera, serves every face
++    const auto t0 = std::chrono::steady_clock::now();
++    sortBackToFront(glm::vec3(camModel));
++    const auto t1 = std::chrono::steady_clock::now();
+ 
+     glBindBuffer(GL_SHADER_STORAGE_BUFFER, _sortedIndexSsbo);
+     glBufferSubData(
+@@ -409,15 +584,28 @@ void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
+         _sortedIndices.size() * sizeof(uint32_t),
+         _sortedIndices.data()
+     );
++    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
++    _drawThisFrame = true;
++
++    if (_timingLog) {
++        std::fprintf(_timingLog, "S,%.6f,%.4f,%zu,%d\n",
++            std::chrono::duration<double>(
++                std::chrono::system_clock::now().time_since_epoch()
++            ).count(),
++            std::chrono::duration<double, std::milli>(t1 - t0).count(),
++            _positions.size(), facesDrawn);
++    }
++}
+ 
+-    GLboolean depthMaskEnabled = GL_TRUE;
+-    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMaskEnabled);
+-
+-    glEnable(GL_BLEND);
+-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+-    glDepthMask(GL_FALSE);
++void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
++    if (_cpuSplats.empty() || !_shaderProgram) {
++        return;
++    }
+ 
+-    _shaderProgram->activate();
++    const glm::dmat4 modelTransform = calcModelTransform(data);
++    const glm::dmat4 modelViewTransform =
++        data.camera.combinedViewMatrix() * modelTransform;
++    const glm::mat4 projectionTransform = data.camera.projectionMatrix();
+ 
+     GLint viewport[4];
+     glGetIntegerv(GL_VIEWPORT, viewport);
+@@ -425,17 +613,57 @@ void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
+     const float height = static_cast<float>(viewport[3]);
+     const float focalX = projectionTransform[0][0] * width * 0.5f;
+     const float focalY = projectionTransform[1][1] * height * 0.5f;
++    _focalPxFrame = std::max({ _focalPxFrame, focalX, focalY });
+ 
+-    _shaderProgram->setUniform(
+-        "modelViewTransform",
+-        glm::mat4(modelViewTransform)
+-    );
++    if (!_drawThisFrame) {
++        return;
++    }
++
++    // This face's frustum against the bounding sphere, in view space
++    {
++        const glm::dvec4 c = modelViewTransform * glm::dvec4(_boundsCenter, 1.0);
++        const double s = glm::length(glm::dvec3(modelViewTransform[0]));
++        const double r = static_cast<double>(_boundsRadius) * s;
++        const glm::dvec3 v = glm::dvec3(c);
++        if (glm::length(v) > r) {
++            // Off-centre frusta (the dome's faces): planes from the projection matrix's
++            // rows, p = row3 +/- row0, row3 +/- row1 (Gribb and Hartmann)
++            const glm::dmat4 P = glm::dmat4(projectionTransform);
++            const glm::dvec4 r0 = glm::dvec4(P[0][0], P[1][0], P[2][0], P[3][0]);
++            const glm::dvec4 r1 = glm::dvec4(P[0][1], P[1][1], P[2][1], P[3][1]);
++            const glm::dvec4 r3 = glm::dvec4(P[0][3], P[1][3], P[2][3], P[3][3]);
++            const std::array<glm::dvec4, 4> planes = {
++                r3 + r0, r3 - r0, r3 + r1, r3 - r1
++            };
++            for (const glm::dvec4& pl : planes) {
++                const double n = glm::length(glm::dvec3(pl));
++                if ((glm::dot(glm::dvec3(pl), v) + pl.w) / n < -r) {
++                    return;
++                }
++            }
++            if (v.z > r) {
++                return;  // wholly behind the camera
++            }
++        }
++    }
++    _facesDrawn++;
++
++    glEnable(GL_BLEND);
++    // Straight alpha, as the other transparent renderables: the framebuffer shader encodes
++    // the colour for the HDR buffer, so premultiplied colours wouldn't blend linearly
++    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++    glDepthMask(GL_FALSE);
++
++    _shaderProgram->activate();
++
++    _shaderProgram->setUniform("modelViewTransform", glm::mat4(modelViewTransform));
+     _shaderProgram->setUniform("projectionTransform", projectionTransform);
+     _shaderProgram->setUniform("viewportSize", glm::vec2(width, height));
+     _shaderProgram->setUniform("focalX", focalX);
+     _shaderProgram->setUniform("focalY", focalY);
+     _shaderProgram->setUniform("scaleMultiplier", _scaleMultiplier.value());
+-    _shaderProgram->setUniform("globalOpacity", _opacity.value());
++    _shaderProgram->setUniform("globalOpacity", opacity());
++    _shaderProgram->setUniform("brightness", _brightness.value());
+ 
+     glBindVertexArray(_vao);
+     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _splatSsbo);
+@@ -451,8 +679,8 @@ void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
+     glBindVertexArray(0);
+     _shaderProgram->deactivate();
+ 
+-    glDepthMask(depthMaskEnabled);
+-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++    global::renderEngine->openglStateCache().resetBlendState();
++    global::renderEngine->openglStateCache().resetDepthState();
+ }
+ 
+-} // namespace openspace
+\ No newline at end of file
++} // namespace openspace
+diff --git a/modules/gaussiansplatting/rendering/renderablegaussiansplat.h b/modules/gaussiansplatting/rendering/renderablegaussiansplat.h
+index 0fd456e..09f3043 100644
+--- a/modules/gaussiansplatting/rendering/renderablegaussiansplat.h
++++ b/modules/gaussiansplatting/rendering/renderablegaussiansplat.h
+@@ -30,10 +30,10 @@
+ #include <glbinding/gl/gl.h>
+ #include <openspace/opengl/programobject.h>
+ #include <openspace/properties/misc/stringproperty.h>
+-#include <openspace/properties/scalar/boolproperty.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+-#include <openspace/properties/scalar/intproperty.h>
+ #include <glm/glm.hpp>
++#include <cstdint>
++#include <cstdio>
+ #include <filesystem>
+ #include <memory>
+ #include <vector>
+@@ -47,7 +47,7 @@ struct Documentation;
+ class RenderableGaussianSplat : public Renderable {
+ public:
+     explicit RenderableGaussianSplat(const Dictionary& dictionary);
+-    ~RenderableGaussianSplat() override = default;
++    ~RenderableGaussianSplat() override;
+ 
+     void initializeGL() override;
+     void deinitializeGL() override;
+@@ -65,14 +65,12 @@ private:
+         glm::vec4 color_dc;     // Base RGB (SH band 0) + padding
+     };
+ 
+-    void loadPlyFile(const std::filesystem::path& path);
+-    void sortSplatsByDepth(const glm::dmat4& modelViewTransform);
++    bool loadPlyFile(const std::filesystem::path& path);
++    void sortBackToFront(const glm::vec3& cameraModelSpace);
+ 
+     StringProperty _filePath;
+-    FloatProperty _opacity;
+     FloatProperty _scaleMultiplier;
+-    IntProperty _shDegree;
+-    BoolProperty _enableFrustumCulling;
++    FloatProperty _brightness;
+ 
+     std::unique_ptr<opengl::ProgramObject> _shaderProgram;
+ 
+@@ -80,11 +78,39 @@ private:
+     gl::GLuint _splatSsbo = 0;
+     gl::GLuint _sortedIndexSsbo = 0;
+ 
++    // The splats as uploaded, and their positions again for the sort
+     std::vector<GaussianSplatGPU> _cpuSplats;
++    std::vector<glm::vec3> _positions;
++    // The radix sort's keys and indices, and their second buffers
++    std::vector<uint32_t> _keys;
++    std::vector<uint32_t> _keysTmp;
+     std::vector<uint32_t> _sortedIndices;
++    std::vector<uint32_t> _indicesTmp;
+     bool _dataDirty = false;
++
++    // The bounding sphere in model space, from the loaded positions
++    glm::vec3 _boundsCenter = glm::vec3(0.f);
++    float _boundsRadius = 0.f;
++
++    // Set by update(): whether this frame's render() calls draw (the order is sorted and
++    // uploaded) or skip (the node is under one pixel or behind the camera)
++    bool _drawThisFrame = false;
++    // The largest focal length, in pixels, of the faces render() saw in the previous
++    // frame (until the first frame, 1000), and the largest so far in this one
++    float _focalPx = 1000.f;
++    float _focalPxFrame = 0.f;
++    // The faces that drew in the previous frame, for the timing log
++    int _facesDrawn = 0;
++    // The camera (model space), its view direction and the node's rotation at the last
++    // update() that did its work: an unchanged camera needs no new order
++    bool _haveLastUpdate = false;
++    glm::dvec3 _lastCamModel = glm::dvec3(0.0);
++    glm::dvec3 _lastViewWorld = glm::dvec3(0.0);
++    glm::dmat3 _lastRotation = glm::dmat3(1.0);
++    // OSMAC_SPLAT_LOG: the per-frame timing log, or nullptr
++    std::FILE* _timingLog = nullptr;
+ };
+ 
+ } // namespace openspace
+ 
+-#endif // __OPENSPACE_MODULE_GAUSSIANSPLATTING___RENDERABLEGAUSSIANSPLATT___H__
+\ No newline at end of file
++#endif // __OPENSPACE_MODULE_GAUSSIANSPLATTING___RENDERABLEGAUSSIANSPLAT___H__
+diff --git a/modules/gaussiansplatting/shaders/splat_fs.glsl b/modules/gaussiansplatting/shaders/splat_fs.glsl
+index 983ac7e..4bd2136 100644
+--- a/modules/gaussiansplatting/shaders/splat_fs.glsl
++++ b/modules/gaussiansplatting/shaders/splat_fs.glsl
+@@ -48,10 +48,17 @@ Fragment getFragment() {
+     }
+ 
+     Fragment frag;
+-    // Premultiplied alpha output matching GL_ONE, GL_ONE_MINUS_SRC_ALPHA
+-    frag.color = vec4(vColor.rgb * alpha, alpha);
+-    frag.depth = gl_FragCoord.z;
++    // Straight alpha (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA), as the other transparent
++    // renderables: the framebuffer shader encodes colour for the HDR buffer, so
++    // premultiplied colour wouldn't blend linearly
++    frag.color = vec4(vColor.rgb, alpha);
++    // The view distance, which renderframebuffer_fs normalises (depth.glsl)
++    frag.depth = -vViewPos.z;
+     frag.gPosition = vViewPos;
+     frag.gNormal = vec4(0.0, 0.0, 1.0, 0.0);
++    frag.blend = BlendModeNormal;
++    frag.forceFboRendering = false;
++    frag.disableLDR2HDR = false;
++    frag.disableDepthNormalization = false;
+     return frag;
+-}
+\ No newline at end of file
++}
+diff --git a/modules/gaussiansplatting/shaders/splat_vs.glsl b/modules/gaussiansplatting/shaders/splat_vs.glsl
+index 0a4bc66..19dcaa6 100644
+--- a/modules/gaussiansplatting/shaders/splat_vs.glsl
++++ b/modules/gaussiansplatting/shaders/splat_vs.glsl
+@@ -22,7 +22,9 @@
+  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
+  ****************************************************************************************/
+ 
+-#version __CONTEXT__
++#version 460 core
++
++#include "powerscaling/powerscalingmath.glsl"
+ 
+ struct GaussianSplat {
+     vec4 position;    // xyz local coords
+@@ -47,6 +49,7 @@ uniform float focalX;
+ uniform float focalY;
+ uniform float scaleMultiplier;
+ uniform float globalOpacity;
++uniform float brightness;
+ 
+ out vec2 vFragPos;      // Local quad coordinates [-3, 3] sigma
+ out vec4 vColor;        // Base RGB + combined alpha
+@@ -68,8 +71,9 @@ void main() {
+     // 1. Transform center to camera-relative eye space
+     vec4 viewPos = modelViewTransform * vec4(s.position.xyz, 1.0);
+ 
+-    // Near-plane / behind-camera culling (OpenGL camera looks down -Z)
+-    if (viewPos.z >= -0.05) {
++    // Behind the camera or nearer than 0.2 m (OpenGL camera looks down -Z), as the
++    // reference rasteriser: the EWA projection of a splat at the eye covers the whole face
++    if (viewPos.z >= -0.2) {
+         gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // Clip outside NDC
+         return;
+     }
+@@ -83,11 +87,27 @@ void main() {
+     ) * scaleSq;
+ 
+     // 3. EWA Splatting Jacobian (projecting 3D covariance to 2D ray space)
++    // The Jacobian at a point clamped to 1.3 times this face's frustum, as the reference
++    // rasteriser does, so splats far outside the face don't blow up. The faces of the dome
++    // are off-centre: the frustum's x/z and y/z bounds come from the projection matrix
++    vec2 lo = vec2(
++        (-1.0 + projectionTransform[2][0]) / projectionTransform[0][0],
++        (-1.0 + projectionTransform[2][1]) / projectionTransform[1][1]
++    );
++    vec2 hi = vec2(
++        (1.0 + projectionTransform[2][0]) / projectionTransform[0][0],
++        (1.0 + projectionTransform[2][1]) / projectionTransform[1][1]
++    );
++    vec2 tMid = 0.5 * (lo + hi);
++    vec2 halfRange = 0.5 * (hi - lo) * 1.3;
++    float tz = -viewPos.z;
++    vec2 t = clamp(viewPos.xy / tz, tMid - halfRange, tMid + halfRange) * tz;
++
+     float invZ = 1.0 / viewPos.z;
+     float invZ2 = invZ * invZ;
+     mat3 J = mat3(
+-        focalX * invZ, 0.0, -(focalX * viewPos.x) * invZ2,
+-        0.0, focalY * invZ, -(focalY * viewPos.y) * invZ2,
++        focalX * invZ, 0.0, -(focalX * t.x) * invZ2,
++        0.0, focalY * invZ, -(focalY * t.y) * invZ2,
+         0.0, 0.0, 0.0
+     );
+ 
+@@ -113,7 +133,11 @@ void main() {
+     float disc = max(0.1, mid * mid - det);
+     float lambda1 = mid + sqrt(disc);
+     float lambda2 = mid - sqrt(disc);
+-    float radiusPx = ceil(3.0 * sqrt(max(lambda1, lambda2)));
++    // At most the face's size: a nearer splat can't usefully cover more
++    float radiusPx = min(
++        ceil(3.0 * sqrt(max(lambda1, lambda2))),
++        max(viewportSize.x, viewportSize.y)
++    );
+ 
+     // 5. Offset quad vertex in NDC space
+     vec4 clipCenter = projectionTransform * viewPos;
+@@ -122,8 +146,12 @@ void main() {
+     vec2 corner = quadVertices[gl_VertexID];
+     vec2 ndcOffset = (corner * radiusPx * 2.0) / viewportSize;
+ 
+-    gl_Position = vec4(ndcCenter + ndcOffset, clipCenter.z / clipCenter.w, 1.0);
++    // The port's depth (#4381): clip z from z_normalization, the view distance written
++    // by the fragment shader. The corner keeps the centre's w, so the quad stays flat
++    gl_Position = z_normalization(
++        vec4((ndcCenter + ndcOffset) * clipCenter.w, clipCenter.z, clipCenter.w)
++    );
+     vFragPos = corner * radiusPx;
+-    vColor = vec4(s.color_dc.rgb, s.cov3d_col1.z * globalOpacity);
++    vColor = vec4(s.color_dc.rgb * brightness, s.cov3d_col1.z * globalOpacity);
+     vViewPos = viewPos;
+-}
+\ No newline at end of file
++}
+-- 
+2.54.0 (Apple Git-157)
+

@@ -164,7 +164,7 @@ stage_fetch() {
     fi
     # vcpkg overlay ports, with the work tree's absolute paths filled in
     rm -rf "$VCPKG_OVERLAY"; mkdir -p "$VCPKG_OVERLAY"
-    cp -R "$REPO/ports/glfw3" "$REPO/ports/sgct" "$REPO/ports/kubazip" "$VCPKG_OVERLAY/"
+    cp -R "$REPO/ports/glfw3" "$REPO/ports/sgct" "$REPO/ports/kubazip" "$REPO/ports/erfa" "$VCPKG_OVERLAY/"
     sed -i '' "s|@WORK@|$WORK|g; s|@EGL_LIB@|$EGL_LIB|g" "$VCPKG_OVERLAY/glfw3/portfile.cmake"
     sed -i '' "s|@WORK@|$WORK|g" "$VCPKG_OVERLAY/sgct/portfile.cmake"
     cp "$REPO/patches/sgct/"*.patch "$VCPKG_OVERLAY/sgct/"
@@ -384,8 +384,8 @@ stage_openspace() {
     local OFF="CEFWEBGUI MOLECULE KAMELEON KAMELEONVOLUME SPOUT TOUCH OPENSOUNDCONTROL SOLARBROWSING ISWA MULTIRESVOLUME TELEMETRY FIELDLINES FIELDLINESSEQUENCE"
     local args=() m
     # Modules turned on by the port so far, set explicitly so that a build folder made with
-    # an older OFF list (CMake keeps cached values) turns them on too
-    local ON="WEBGUI AUDIO FITSFILEREADER GAIA VIDEO WEBBROWSER SKYBROWSER"
+    # an older OFF list (CMake keeps cached values) turns them on too. GAUSSIANSPLATTING: P7g step 2
+    local ON="WEBGUI AUDIO FITSFILEREADER GAIA VIDEO WEBBROWSER SKYBROWSER GAUSSIANSPLATTING"
     # EXTRA_ON: modules to turn on for a trial build only (P7d step 6: CEFWEBGUI); never the product's
     for m in ${EXTRA_ON:-}; do OFF=" $OFF "; OFF="${OFF/ $m / }"; ON="$ON $m"; done
     for m in $OFF; do args+=("-DOPENSPACE_MODULE_${m}=OFF"); done

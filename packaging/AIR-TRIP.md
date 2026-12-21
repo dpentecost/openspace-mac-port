@@ -2,7 +2,7 @@
 
 Build **@BID@** (app @VER@, port commit @COMMIT@). Dave decided this on 7 Dec 2026 (`PROCESS-NEXT.md`, A and B). It replaces the two sittings of P6–P7: the ad hoc test first (`packaging/AIR-TEST.md`), then a trip to sign and notarise. **Notarising isn't publishing:** if the test fails, this build is simply not released, and the Mini fixes it.
 
-For the Air session, or Dave. About 45 minutes: 10 to sign and notarise, then about 30 for the test. The test needs Dave for steps 4c–4e.
+For the Air session, or Dave. About 45 minutes: 10 to sign and notarise, then about 30 for the test (and 10 more, unattended, if the folder has `air-points.py`, step 4f). The test needs Dave for steps 4a and 4c–4e.
 
 ## The rules (as `P6-AIR-NOTARISE.md`)
 
@@ -94,14 +94,32 @@ Both should quit cleanly, with no crash dialog.
 3. Close any panel of the controls, so the Earth is clear.
 4. Take the still with Cmd-Shift-4, Space, then **Option-click** the window, as it opened. Name it `air-g1-default.png` and copy it into `$OUT/airtest/`.
 
-   **Builds with the controls in the window (0.7.1 and later):** only this one still. The window can't be resized or made full screen by mouse or menu (a known issue in the README), so the wide, tall and full-screen stills are left out; the Mini takes them through Accessibility. Builds without: also wide, tall and full screen, as `air-g2-wide.png`, `air-g3-tall.png` and `air-g4-fullscreen.png`.
+5. **The window by mouse** (0.7.1.413 and later; before that it couldn't be resized): drag a corner to make the window wide, and take a still the same way, `air-g2-wide.png`; make it tall, `air-g3-tall.png`; click the green button for full screen and take it with Cmd-Shift-3, `air-g4-fullscreen.png`. The Earth must stay round, and the controls must keep working. Leave full screen, try the yellow button and bring the window back from the Dock, then quit with the red button.
 
-**f. Write it back:**
+**f. Points and the Asteroids Companion's buttons, unattended** (only if the folder has `air-points.py`; about 10 minutes, longer if the asteroid data has to be downloaded; leave the Mac alone, with OpenSpace not running):
+```bash
+/usr/bin/python3 -I "$IN/air-points.py" /Applications/OpenSpace.app "$IN/companion-buttons.json" "$OUT/airtest/points"
+```
+Expect `points: pass`, 23 lines with `ok`, and `RESULT: PASS`. The frame times are recorded, not judged: the Air is slower than the Mini. **A driver error, a crash or a FAIL fails the test.**
+
+**g. An old date** (P8r, 0.8.0 and later; Dave or the session). Start desktop + authoring from the launcher. Open the console and type:
+```lua
+openspace.time.setTime("0692-12-21T12:37:42")
+```
+The clock at the bottom should read 21 Dec 0692 12:37:42. Then type `openspace.time.setTime("2026-12-21T12:00:00")`: it should read that, as typed. Leave OpenSpace open for h.
+
+**h. A splat** (P8r, 0.8.0 and later; about 10 minutes; only if the folder has `air-splat.lua`). In the console:
+```lua
+dofile('@T@/to-air/@BID@/air-splat.lua')
+```
+It loads the Temple of the Sun test splat (Dave's own capture: not to be shared), adds a frame-rate line at the top left and goes to about 60 m above the temple. Wait 30 seconds, look at it, and write down the **Avg. FPS** and **Avg. Frametime**. Then type `far()` (about 300 m above it) and write them down again. **There is no mark:** the Air is slower than the Mini. Quit with Cmd-Q, then check for crash reports (step i's `find` line). **If it crashes or the picture breaks up, write that down: the splat module then comes out of the release.**
+
+**i. Write it back:**
 ```bash
 cp ~/Library/Application\ Support/OpenSpace/logs/log*.html "$OUT/airtest/"
 find ~/Library/Logs/DiagnosticReports -name 'OpenSpace*.ips' -newer "$OUT/checksums-in.txt" -exec cp {} "$OUT/airtest/" \;
 ```
-Then write `$OUT/airtest/AIR-RESULT.txt`, one line per step (4a–4e): pass, or what happened.
+Then write `$OUT/airtest/AIR-RESULT.txt`, one line per step (4a–4h): pass, or what happened, with the two frame rates of 4h.
 
 ### 5. Finish
 

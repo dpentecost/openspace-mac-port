@@ -9,3 +9,5 @@
 # Not a vcpkg asset: Node.js for the WebGui module's server process (P1a). nodejs.org's
 # SHASUMS256.txt gives SHA-256 e7131995...6f742f3d, which the module's CMake checks again.
 2c669966adb30c708ff77a4e08aae83b1a7f867e0da5e6e61b6b9eb5500130a6315bec3a5d5c224f779597e94a0a598c8d18d77ae4ac24876617a73c54cb26ee node-v22.23.5-darwin-arm64.tar.gz https://nodejs.org/dist/v22.23.5/node-v22.23.5-darwin-arm64.tar.gz
+# ERFA, for the Earth's long-term orientation (P8, ports/erfa)
+c05fc4a769172b60fe39cbd96294974577279724513cc91af9f1134b3a8f34ab201beab91fc4e0c06d89e5493f930dd8fe0a3f9adcd02c115922cd0447f8f1ce liberfa-erfa-v2.0.1.tar.gz https://github.com/liberfa/erfa/archive/v2.0.1.tar.gz

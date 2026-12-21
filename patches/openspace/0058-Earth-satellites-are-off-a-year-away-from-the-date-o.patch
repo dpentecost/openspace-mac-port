@@ -1,0 +1,386 @@
+From e3e1cd7b1b43779f1844cf1136e846fe6eae00f4 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 16:26:08 -0500
+Subject: [PATCH 58/59] Earth satellites are off a year away from the date of
+ their data
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../earth/satellites/hubble/trail.asset       |  9 +++++
+ .../earth/satellites/hubble/transforms.asset  |  9 +++++
+ .../planets/earth/satellites/iss/trail.asset  |  9 +++++
+ .../earth/satellites/iss/transforms.asset     |  9 +++++
+ .../earth/satellites/tiangong/trail.asset     |  9 +++++
+ .../satellites/tiangong/transforms.asset      |  9 +++++
+ .../earth/satellites/weather/aqua/trail.asset |  9 +++++
+ .../satellites/weather/aqua/transforms.asset  |  9 +++++
+ .../earth/satellites/weather/snpp/trail.asset |  9 +++++
+ .../satellites/weather/snpp/transforms.asset  |  9 +++++
+ .../satellites/weather/terra/trail.asset      |  9 +++++
+ .../satellites/weather/terra/transforms.asset |  9 +++++
+ .../rendering/renderableorbitalkepler.cpp     | 38 ++++++++++++++++++-
+ .../space/rendering/renderableorbitalkepler.h |  3 ++
+ 14 files changed, 148 insertions(+), 1 deletion(-)
+
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/hubble/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/hubble/trail.asset
+index 8016f45e1..bbd04bba0 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/hubble/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/hubble/trail.asset
+@@ -41,6 +41,15 @@ asset.onInitialize(function()
+   local hubble = openspace.space.readKeplerFile(omm .. "hst.txt", "CSV")
+   HubbleTrail.Renderable.Period = hubble[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "hst.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  HubbleTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(HubbleTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/hubble/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/hubble/transforms.asset
+index 1e6f5cd39..fbeb330f6 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/hubble/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/hubble/transforms.asset
+@@ -40,6 +40,15 @@ local HubblePosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "hst.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  HubblePosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(HubblePosition)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/iss/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/iss/trail.asset
+index 067c87f67..067d86541 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/iss/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/iss/trail.asset
+@@ -42,6 +42,15 @@ asset.onInitialize(function()
+   local i = openspace.space.readKeplerFile(omm .. "ISS.txt", "CSV")
+   IssTrail.Renderable.Period = i[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "ISS.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  IssTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(IssTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/iss/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/iss/transforms.asset
+index dfb3f1c49..a9f705b94 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/iss/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/iss/transforms.asset
+@@ -34,6 +34,15 @@ local IssPosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "ISS.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  IssPosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(IssPosition)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/trail.asset
+index 497b4f196..23746e648 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/trail.asset
+@@ -40,6 +40,15 @@ asset.onInitialize(function()
+   local i = openspace.space.readKeplerFile(omm .. "Tiangong.txt", "CSV")
+   TiangongTrail.Renderable.Period = i[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Tiangong.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  TiangongTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(TiangongTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/transforms.asset
+index 794fc140b..5785413f2 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/tiangong/transforms.asset
+@@ -40,6 +40,15 @@ local TiangongPosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Tiangong.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  TiangongPosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(TiangongPosition)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/trail.asset
+index 7e6da0d0c..9474f0550 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/trail.asset
+@@ -41,6 +41,15 @@ asset.onInitialize(function()
+   local a = openspace.space.readKeplerFile(omm .. "Aqua.txt", "CSV")
+   AquaTrail.Renderable.Period = a[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Aqua.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  AquaTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(AquaTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/transforms.asset
+index 4e5bcdfa4..ce1ade822 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/aqua/transforms.asset
+@@ -39,6 +39,15 @@ local AquaPosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Aqua.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  AquaPosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(AquaPosition)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/trail.asset
+index 470ef9ba0..4e4125568 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/trail.asset
+@@ -41,6 +41,15 @@ asset.onInitialize(function()
+   local s = openspace.space.readKeplerFile(omm .. "SNPP.txt", "CSV")
+   SNPPTrail.Renderable.Period = s[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "SNPP.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  SNPPTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(SNPPTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/transforms.asset
+index 60428e64d..453155173 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/snpp/transforms.asset
+@@ -39,6 +39,15 @@ local SNPPPosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "SNPP.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  SNPPPosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(SNPPPosition)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/trail.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/trail.asset
+index 9376f6b60..55fcf9f46 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/trail.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/trail.asset
+@@ -42,6 +42,15 @@ asset.onInitialize(function()
+   local t = openspace.space.readKeplerFile(omm .. "Terra.txt", "CSV")
+   TerraTrail.Renderable.Period = t[1].Period / (60 * 60 * 24)
+ 
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Terra.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  TerraTrail.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(TerraTrail)
+ end)
+ 
+diff --git a/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/transforms.asset b/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/transforms.asset
+index 4d8f858b8..522e1e68b 100644
+--- a/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/satellites/weather/terra/transforms.asset
+@@ -39,6 +39,15 @@ local TerraPosition = {
+ 
+ 
+ asset.onInitialize(function()
++  -- The orbit is only valid near the date of its data, so it is off a year away from it
++  local data = openspace.space.readKeplerFile(omm .. "Terra.txt", "CSV")
++  local year = 366 * openspace.time.secondsPerDay()
++  TerraPosition.TimeFrame = {
++    Type = "TimeFrameInterval",
++    Start = data[1].Epoch - year,
++    End = data[1].Epoch + year
++  }
++
+   openspace.addSceneGraphNode(TerraPosition)
+ end)
+ 
+diff --git a/modules/space/rendering/renderableorbitalkepler.cpp b/modules/space/rendering/renderableorbitalkepler.cpp
+index 6e4db57e0..1beae7dd2 100644
+--- a/modules/space/rendering/renderableorbitalkepler.cpp
++++ b/modules/space/rendering/renderableorbitalkepler.cpp
+@@ -92,6 +92,16 @@ namespace {
+         .visibility = Visibility::AdvancedUser
+     };
+ 
++    constexpr UIntPropertyInfo ValidityInfo = {
++        .identifier = "Validity",
++        .name = "Validity in days",
++        .description = "The objects are shown only within this many days of the date of "
++            "their data (its median epoch), before and after. A value of 0 shows them at "
++            "any date. The default is 366 for the formats of Earth satellites (TLE, OMM, "
++            "and CSV), as their orbits change within weeks, and 0 for the others.",
++        .visibility = Visibility::User
++    };
++
+     constexpr UIntPropertyInfo SegmentQualityInfo = {
+         .identifier = "SegmentQuality",
+         .name = "Segment quality",
+@@ -298,6 +308,9 @@ namespace {
+ 
+         int segmentQuality [[codegen::Info(SegmentQualityInfo)]];
+ 
++        std::optional<int> validity
++            [[codegen::Info(ValidityInfo), codegen::greaterequal(0)]];
++
+         std::optional<float> trailWidth
+             [[codegen::Info(TrailWidthInfo), codegen::greaterequal(0.f)]];
+ 
+@@ -389,6 +402,7 @@ RenderableOrbitalKepler::RenderableOrbitalKepler(const Dictionary& dict)
+     : Renderable(dict)
+     , _nThreads(std::max(1u, std::thread::hardware_concurrency() / 2u))
+     , _segmentQuality(SegmentQualityInfo)
++    , _validity(ValidityInfo)
+     , _startRenderIdx(StartRenderIdxInfo)
+     , _sizeRender(RenderSizeInfo)
+     , _path(PathInfo)
+@@ -462,6 +476,11 @@ RenderableOrbitalKepler::RenderableOrbitalKepler(const Dictionary& dict)
+ 
+     _format = codegen::map<kepler::Format>(p.format);
+ 
++    const bool isSatellites = _format == kepler::Format::TLE ||
++        _format == kepler::Format::OMM || _format == kepler::Format::CSV;
++    _validity = static_cast<unsigned int>(p.validity.value_or(isSatellites ? 366 : 0));
++    addProperty(_validity);
++
+     _startRenderIdx = p.startRenderIdx.value_or(0);
+     _startRenderIdx.onChange([this]() {
+         if (_contiguousMode) {
+@@ -656,6 +675,7 @@ void RenderableOrbitalKepler::deinitializeGL() {
+ void RenderableOrbitalKepler::update(const UpdateData& data) {
+     if (_updateDataBuffersAtNextRender) {
+         updateBuffers();
++        _updateDataBuffersAtNextRender = false;
+         _forceUpdate = true;
+     }
+ 
+@@ -663,6 +683,12 @@ void RenderableOrbitalKepler::update(const UpdateData& data) {
+         _forceUpdate = true;
+     }
+ 
++    _isDataValid = _validity == 0 ||
++        std::abs(data.time.j2000Seconds() - _dataEpoch) <= _validity * 86400.0;
++    if (!_isDataValid) {
++        return;
++    }
++
+     const bool update = _lastTimestamp != data.time.j2000Seconds();
+     if (update || _forceUpdate) {
+         std::for_each(
+@@ -690,7 +716,7 @@ void RenderableOrbitalKepler::update(const UpdateData& data) {
+ }
+ 
+ void RenderableOrbitalKepler::render(const RenderData& data, RendererTasks&) {
+-    if (_vertexBufferData.empty()) {
++    if (_vertexBufferData.empty() || !_isDataValid) {
+         return;
+     }
+ 
+@@ -925,6 +951,16 @@ void RenderableOrbitalKepler::updateBuffers() {
+     }
+ 
+     _parameters = kepler::readFiles(paths, _format);
++    if (!_parameters.empty()) {
++        std::vector<double> epochs;
++        epochs.reserve(_parameters.size());
++        for (const kepler::Parameters& parameters : _parameters) {
++            epochs.push_back(parameters.epoch);
++        }
++        auto median = epochs.begin() + epochs.size() / 2;
++        std::nth_element(epochs.begin(), median, epochs.end());
++        _dataEpoch = *median;
++    }
+     _nOrbits = static_cast<unsigned int>(_parameters.size());
+ 
+     if (_startRenderIdx >= _nOrbits) {
+diff --git a/modules/space/rendering/renderableorbitalkepler.h b/modules/space/rendering/renderableorbitalkepler.h
+index 184aab1f1..456e2fb9c 100644
+--- a/modules/space/rendering/renderableorbitalkepler.h
++++ b/modules/space/rendering/renderableorbitalkepler.h
+@@ -106,6 +106,8 @@ private:
+     std::vector<GLint> _startIndexTrails;
+     std::vector<GLint> _segmentSizeTrails;
+     std::vector<kepler::Parameters> _parameters;
++    double _dataEpoch = 0.0;
++    bool _isDataValid = true;
+ 
+     /**
+      * Extra data for more efficient updating of vectors.
+@@ -136,6 +138,7 @@ private:
+     opengl::ProgramObject* _trailProgram = nullptr;
+     opengl::ProgramObject* _pointProgram = nullptr;
+     UIntProperty _segmentQuality;
++    UIntProperty _validity;
+     UIntProperty _startRenderIdx;
+     UIntProperty _sizeRender;
+     StringListProperty _path;
+-- 
+2.54.0 (Apple Git-157)
+

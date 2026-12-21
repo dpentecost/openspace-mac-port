@@ -1,0 +1,29 @@
+From b5fedfc8c4d0515a6c3bd75eebf02aba8a1172e6 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Sun, 20 Dec 2026 15:02:47 -0500
+Subject: [PATCH] fromLongCount's help: the second argument for dates published
+ with 584285
+
+---
+ src/util/time_lua.inl | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/util/time_lua.inl b/src/util/time_lua.inl
+index d53ed6616..cb01851cd 100644
+--- a/src/util/time_lua.inl
++++ b/src/util/time_lua.inl
+@@ -546,7 +546,10 @@ double secondsFrom(const std::optional<std::variant<std::string, double>>& time)
+  *
+  * \param longCount The Long Count: five numbers, separated by periods
+  * \param correlation The Julian Day number of 0.0.0.0.0. The default is 584283. Many
+- *        published dates use 584285, which is two days later
++ *        published dates use 584285, which is two days later: give it as the second
++ *        argument to match them. `fromLongCount("9.12.18.5.16")` is 21 July 690, and
++ *        `fromLongCount("9.12.18.5.16", 584285)` is 23 July 690, the date of the
++ *        archaeoastronomy kit's Palenque scenes
+  * \return The moment in seconds past the J2000 epoch
+  */
+ [[codegen::luawrap]] double fromLongCount(std::string longCount,
+-- 
+2.54.0 (Apple Git-157)
+

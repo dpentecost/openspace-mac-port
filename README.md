@@ -18,7 +18,7 @@ Any questions concerning this release should be directed to Dave Pentecost (dave
 
 ## Build sources
 
-This repository is the source offer for the shared app (version 0.7.1.413, release tag `v0.7.1.413`, port commit `2cf52c6`). It is not the OpenSpace project.
+This repository is the source offer for the shared app (version 0.8.0.490, release tag `v0.8.0.490`, port commit `ccba390`). It is not the OpenSpace project.
 
 ## What is here
 
@@ -26,7 +26,7 @@ This repository is the source offer for the shared app (version 0.7.1.413, relea
 |---|---|
 | `pins.env` | the exact upstream sources: repositories and commits (OpenSpace, Mesa, GLFW, SGCT, mpv, libplacebo, Syphon, the Vulkan loader, vcpkg); CEF comes through OpenSpace's own build, Node from `vcpkg-assets.txt` |
 | `patches/` | the port's changes to each upstream, applied in order by `scripts/build-all.sh` (`patches/dev/`: diagnostics for measured runs only, not in the app) |
-| `ports/`, `triplets/`, `deps/` | vcpkg overlay ports, the macOS 26.4 floor triplet, and the manifests for libmpv's and the launcher's libraries |
+| `ports/`, `triplets/`, `deps/` | vcpkg overlay ports (ERFA, for the Earth's orientation since 0.8.0, among them), the macOS 26.4 floor triplet, and the manifests for libmpv's and the launcher's libraries |
 | `vcpkg-assets.txt` | the source archives vcpkg fetches, with their hashes |
 | `scripts/build-all.sh` | fetches the pinned sources, applies the patches, builds everything (`PRODUCT=1` for the shared app) |
 | `scripts/p6/clean-build.sh`, `scripts/p3a/build-syphon.sh`, `scripts/p5b/build-qt.sh` | the whole build from a clean clone (without the in-window controls); Syphon; Qt |
@@ -74,4 +74,4 @@ your own, copy it over the one in `OpenSpace.app/Contents/Frameworks`, and re-si
 - **The exact sources of the app's LGPL libraries** (Qt, mpv, libplacebo, FFmpeg and the
   libraries built into libmpv) are attached to each release as `lgpl-sources-<version>.tar`.
 - **The app's components and their licences:** `THIRD-PARTY-LICENSES.md` (the `LICENSES.md`
-  shipped in the app). OpenSpace itself is MIT.
+  shipped in the app). OpenSpace itself is MIT. ERFA is BSD-3-Clause.

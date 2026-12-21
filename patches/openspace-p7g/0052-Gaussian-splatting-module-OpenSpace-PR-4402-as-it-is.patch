@@ -1,0 +1,1060 @@
+From 62ea510d67455affc642b8e694ec20c2a0ef7069 Mon Sep 17 00:00:00 2001
+From: KCollins <kvc2@case.edu>
+Date: Thu, 26 Nov 2026 10:54:51 -0500
+Subject: [PATCH] Gaussian splatting module (OpenSpace PR 4402, as it is)
+
+OpenSpace PR 4402 by KCollins, "Gaussian splatting", its five commits squashed:
+83bb598 (the implementation), e0e0be2 (two example assets), 0803988 and 79b2dc4 (the
+licence text), e6fdb5d (the test asset loads its .ply from a URL). Head e6fdb5d, base
+87e2a23, an ancestor of our pin 51491084. Taken as the diff 87e2a23..e6fdb5d; it adds
+new files only and applies at 51491084 unchanged.
+
+Port: P7g trial only (patches/openspace-p7g/), not the main series. The fixes the port
+needs are the next patch.
+---
+ .../gaussian_splat.asset                      |  75 +++
+ .../gaussian_splat_test.asset                 |  40 ++
+ modules/gaussiansplatting/CMakeLists.txt      |  20 +
+ .../gaussiansplattingmodule.cpp               |  48 ++
+ .../gaussiansplattingmodule.h                 |  45 ++
+ .../rendering/renderablegaussiansplat.cpp     | 458 ++++++++++++++++++
+ .../rendering/renderablegaussiansplat.h       |  90 ++++
+ .../gaussiansplatting/shaders/splat_fs.glsl   |  57 +++
+ .../gaussiansplatting/shaders/splat_vs.glsl   | 129 +++++
+ 9 files changed, 962 insertions(+)
+ create mode 100644 data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
+ create mode 100644 data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat_test.asset
+ create mode 100644 modules/gaussiansplatting/CMakeLists.txt
+ create mode 100644 modules/gaussiansplatting/gaussiansplattingmodule.cpp
+ create mode 100644 modules/gaussiansplatting/gaussiansplattingmodule.h
+ create mode 100644 modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
+ create mode 100644 modules/gaussiansplatting/rendering/renderablegaussiansplat.h
+ create mode 100644 modules/gaussiansplatting/shaders/splat_fs.glsl
+ create mode 100644 modules/gaussiansplatting/shaders/splat_vs.glsl
+
+diff --git a/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
+new file mode 100644
+index 0000000..a46fb2d
+--- /dev/null
++++ b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat.asset
+@@ -0,0 +1,75 @@
++local earthTransforms = asset.require("scene/solarsystem/planets/earth/transforms")
++
++-- Downloads the .ply file automatically into OpenSpace's asset cache on first load
++local splatPly = asset.resource({
++    Name = "Mip-NeRF 360 Garden Table",
++    Type = "UrlSynchronization",
++    Identifier = "gaussian_splat_mipnerf360_garden_table",
++    Version = 1,
++    Url = "https://github.com/isl-org/open3d_downloads/releases/download/3dgs-1/mipnerf360_garden_crop_table.ply"
++})
++
++local GardenTableAnchor = {
++    Identifier = "GardenTableAnchor",
++    Parent = earthTransforms.EarthIAU.Identifier,
++    Transform = {
++        Translation = {
++            Type = "GlobeTranslation",
++            Globe = "Earth",
++            Latitude = 40.7817,
++            Longitude = -73.9738,
++            Altitude = 28
++        },
++        Rotation = {
++            Type = "GlobeRotation",
++            Globe = "Earth",
++            Latitude = 40.7817,
++            Longitude = -73.9738
++        }
++    },
++    GUI = {
++        Name = "Garden Table Anchor",
++        Path = "/Examples/Gaussian Splatting",
++        Description = "Anchor point for Mip-NeRF 360 garden table rendered via 3D Gaussian Splatting outside AMNH."
++    }
++}
++
++local GardenTable = {
++    Identifier = "GardenTableGaussianSplat",
++    Parent = GardenTableAnchor.Identifier,
++    Transform = {
++        Rotation = {
++            Type = "StaticRotation",
++            Rotation = { -3.14, 0.0, 0.0 }
++        },
++        Scale = {
++            Type = "StaticScale",
++            Scale = 1.0
++        }
++    },
++    Renderable = {
++        Type = "RenderableGaussianSplat",
++        FilePath = splatPly .. "/mipnerf360_garden_crop_table.ply",
++        Opacity = 1.0,
++        ScaleMultiplier = 1.0,
++        ShDegree = 0,
++        EnableFrustumCulling = true
++    },
++    GUI = {
++        Name = "Garden Table Gaussian Splat (3DGS)",
++        Path = "/Examples/Gaussian Splatting",
++        Description = "Mip-NeRF 360 garden table rendered via 3D Gaussian Splatting outside AMNH."
++    }
++}
++
++asset.onInitialize(function()
++    openspace.addSceneGraphNode(GardenTableAnchor)
++    openspace.addSceneGraphNode(GardenTable)
++end)
++
++asset.onDeinitialize(function()
++    openspace.removeSceneGraphNode(GardenTable)
++    openspace.removeSceneGraphNode(GardenTableAnchor)
++end)
++
++asset.export(GardenTable)
+\ No newline at end of file
+diff --git a/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat_test.asset b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat_test.asset
+new file mode 100644
+index 0000000..2a0860c
+--- /dev/null
++++ b/data/assets/examples/renderable/renderablegaussiansplat/gaussian_splat_test.asset
+@@ -0,0 +1,40 @@
++local splatPly = asset.resource({
++    Name = "Mip-NeRF 360 Garden Table",
++    Type = "UrlSynchronization",
++    Identifier = "gaussian_splat_mipnerf360_garden_table",
++    Version = 1,
++    Url = "https://github.com/isl-org/open3d_downloads/releases/download/3dgs-1/mipnerf360_garden_crop_table.ply"
++})
++
++local SplatNode = {
++    Identifier = "TestGaussianSplat",
++    Parent = "Earth",
++    Transform = {
++        Translation = {
++            Type = "StaticTranslation",
++            Position = { 0.0, 0.0, 7000000.0 } -- 7,000 km from Earth center
++        },
++        Scale = {
++            Type = "StaticScale",
++            Scale = 100.0
++        }
++    },
++    Renderable = {
++        Type = "RenderableGaussianSplat",
++        FilePath = splatPly .. "/mipnerf360_garden_crop_table.ply",
++        Opacity = 1.0,
++        ScaleMultiplier = 1.0
++    },
++    GUI = {
++        Name = "Test Gaussian Splat",
++        Path = "/Examples/Gaussian Splatting"
++    }
++}
++
++asset.onInitialize(function()
++    openspace.addSceneGraphNode(SplatNode)
++end)
++
++asset.onDeinitialize(function()
++    openspace.removeSceneGraphNode(SplatNode)
++end)
+\ No newline at end of file
+diff --git a/modules/gaussiansplatting/CMakeLists.txt b/modules/gaussiansplatting/CMakeLists.txt
+new file mode 100644
+index 0000000..3c2f647
+--- /dev/null
++++ b/modules/gaussiansplatting/CMakeLists.txt
+@@ -0,0 +1,20 @@
++include(${PROJECT_SOURCE_DIR}/support/cmake/module_definition.cmake)
++
++set(HEADER_FILES
++    rendering/renderablegaussiansplat.h
++)
++
++set(SOURCE_FILES
++    rendering/renderablegaussiansplat.cpp
++)
++
++set(SHADER_FILES
++    shaders/splat_vs.glsl
++    shaders/splat_fs.glsl
++)
++
++create_new_module(
++    "GaussianSplatting"
++    gaussiansplatting_module
++    ${HEADER_FILES} ${SOURCE_FILES} ${SHADER_FILES}
++)
+diff --git a/modules/gaussiansplatting/gaussiansplattingmodule.cpp b/modules/gaussiansplatting/gaussiansplattingmodule.cpp
+new file mode 100644
+index 0000000..d6cfd0c
+--- /dev/null
++++ b/modules/gaussiansplatting/gaussiansplattingmodule.cpp
+@@ -0,0 +1,48 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#include <modules/gaussiansplatting/gaussiansplattingmodule.h>
++
++#include <modules/gaussiansplatting/rendering/renderablegaussiansplat.h>
++#include <openspace/documentation/documentation.h>
++#include <openspace/misc/templatefactory.h>
++#include <openspace/rendering/renderable.h>
++#include <openspace/util/factorymanager.h>
++#include <cassert>
++
++namespace openspace {
++
++GaussianSplattingModule::GaussianSplattingModule()
++    : OpenSpaceModule(Name)
++{}
++
++void GaussianSplattingModule::internalInitialize(const Dictionary&) {
++    TemplateFactory<Renderable>* fRenderable =
++        FactoryManager::ref().factory<Renderable>();
++    assert(fRenderable && "Renderable factory was not created");
++
++    fRenderable->registerClass<RenderableGaussianSplat>("RenderableGaussianSplat");
++}
++
++} // namespace openspace
+\ No newline at end of file
+diff --git a/modules/gaussiansplatting/gaussiansplattingmodule.h b/modules/gaussiansplatting/gaussiansplattingmodule.h
+new file mode 100644
+index 0000000..26ead26
+--- /dev/null
++++ b/modules/gaussiansplatting/gaussiansplattingmodule.h
+@@ -0,0 +1,45 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#ifndef __OPENSPACE_MODULE_GAUSSIANSPLATTING___GAUSSIANSPLATTINGMODULE___H__
++#define __OPENSPACE_MODULE_GAUSSIANSPLATTING___GAUSSIANSPLATTINGMODULE___H__
++
++#include <openspace/util/openspacemodule.h>
++
++namespace openspace {
++
++class GaussianSplattingModule : public OpenSpaceModule {
++public:
++    constexpr static const char* Name = "GaussianSplatting";
++
++    GaussianSplattingModule();
++    ~GaussianSplattingModule() override = default;
++
++protected:
++    void internalInitialize(const Dictionary& dictionary) override;
++};
++
++} // namespace openspace
++
++#endif // __OPENSPACE_MODULE_GAUSSIANSPLATTING___GAUSSIANSPLATTINGMODULE___H__
+diff --git a/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp b/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
+new file mode 100644
+index 0000000..28f8f75
+--- /dev/null
++++ b/modules/gaussiansplatting/rendering/renderablegaussiansplat.cpp
+@@ -0,0 +1,458 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#include <modules/gaussiansplatting/rendering/renderablegaussiansplat.h>
++
++#include <openspace/documentation/documentation.h>
++#include <openspace/engine/globals.h>
++#include <openspace/filesystem/filesystem.h>
++#include <openspace/logging/logmanager.h>
++#include <openspace/opengl/programobject.h>
++#include <openspace/rendering/renderengine.h>
++#include <openspace/util/updatestructures.h>
++#include <glm/gtc/matrix_transform.hpp>
++#include <glm/gtc/quaternion.hpp>
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <format>
++#include <fstream>
++#include <numeric>
++#include <sstream>
++
++using namespace gl;
++
++namespace {
++    constexpr std::string_view _loggerCat = "RenderableGaussianSplat";
++    constexpr float SH_C0 = 0.28209479177387814f;
++
++constexpr openspace::StringPropertyInfo FilePathInfo = {
++        .identifier = "FilePath",
++        .name = "File Path",
++        .description = "The file path to the binary .ply Gaussian Splat dataset.",
++        .visibility = openspace::Visibility::User
++    };
++
++    constexpr openspace::FloatPropertyInfo OpacityInfo = {
++        .identifier = "Opacity",
++        .name = "Opacity",
++        .description = "Global opacity multiplier for all splats.",
++        .visibility = openspace::Visibility::NoviceUser,
++        .defaults = {
++            .value = 1.0f,
++            .minMax = { .min = 0.0f, .max = 1.0f }
++        }
++    };
++
++    constexpr openspace::FloatPropertyInfo ScaleMultiplierInfo = {
++        .identifier = "ScaleMultiplier",
++        .name = "Scale Multiplier",
++        .description = "Multiplier applied to the 3D scale of each Gaussian splat.",
++        .visibility = openspace::Visibility::User,
++        .defaults = {
++            .value = 1.0f,
++            .minMax = { .min = 0.01f, .max = 10.0f }
++        }
++    };
++
++    constexpr openspace::IntPropertyInfo ShDegreeInfo = {
++        .identifier = "ShDegree",
++        .name = "Spherical Harmonics Degree",
++        .description = "Active spherical harmonics degree (0-3) for view-dependent color.",
++        .visibility = openspace::Visibility::AdvancedUser,
++        .defaults = {
++            .value = 0,
++            .minMax = { .min = 0, .max = 3 }
++        }
++    };
++
++    constexpr openspace::BoolPropertyInfo FrustumCullingInfo = {
++        .identifier = "EnableFrustumCulling",
++        .name = "Enable Frustum Culling",
++        .description = "Culls splats outside the view frustum during depth sorting.",
++        .visibility = openspace::Visibility::AdvancedUser,
++        .defaults = {
++            .value = true
++        }
++    };
++    struct [[codegen::Dictionary(RenderableGaussianSplat)]] Parameters {
++        // [[codegen::verbatim(FilePathInfo.description)]]
++        std::filesystem::path filePath;
++
++        // [[codegen::verbatim(OpacityInfo.description)]]
++        std::optional<float> opacity [[codegen::inrange(0.0, 1.0)]];
++
++        // [[codegen::verbatim(ScaleMultiplierInfo.description)]]
++        std::optional<float> scaleMultiplier [[codegen::greater(0.0)]];
++
++        // [[codegen::verbatim(ShDegreeInfo.description)]]
++        std::optional<int> shDegree [[codegen::inrange(0, 3)]];
++
++        // [[codegen::verbatim(FrustumCullingInfo.description)]]
++        std::optional<bool> enableFrustumCulling;
++    };
++} // namespace
++
++#include "renderablegaussiansplat_codegen.cpp"
++
++namespace openspace {
++
++Documentation RenderableGaussianSplat::Documentation() {
++    return codegen::doc<Parameters>("gaussiansplatting_renderablegaussiansplat");
++}
++
++RenderableGaussianSplat::RenderableGaussianSplat(const Dictionary& dictionary)
++    : Renderable(dictionary)
++    , _filePath(FilePathInfo)
++    , _opacity(OpacityInfo)
++    , _scaleMultiplier(ScaleMultiplierInfo)
++    , _shDegree(ShDegreeInfo)
++    , _enableFrustumCulling(FrustumCullingInfo)
++{
++    const Parameters p = codegen::bake<Parameters>(dictionary);
++
++    setRenderBin(RenderBin::PostDeferredTransparent);
++
++    _filePath = p.filePath.string();
++    _filePath.onChange([this]() {
++        loadPlyFile(absPath(_filePath.value()));
++    });
++    addProperty(_filePath);
++
++    _opacity = p.opacity.value_or(_opacity);
++    addProperty(_opacity);
++
++    _scaleMultiplier = p.scaleMultiplier.value_or(_scaleMultiplier);
++    addProperty(_scaleMultiplier);
++
++    _shDegree = p.shDegree.value_or(_shDegree);
++    addProperty(_shDegree);
++
++    _enableFrustumCulling = p.enableFrustumCulling.value_or(_enableFrustumCulling);
++    addProperty(_enableFrustumCulling);
++}
++
++void RenderableGaussianSplat::initializeGL() {
++    _shaderProgram = global::renderEngine->buildRenderProgram(
++        "GaussianSplatProgram",
++        absPath("${MODULE_GAUSSIANSPLATTING}/shaders/splat_vs.glsl"),
++        absPath("${MODULE_GAUSSIANSPLATTING}/shaders/splat_fs.glsl")
++    );
++
++    glGenVertexArrays(1, &_vao);
++    glGenBuffers(1, &_splatSsbo);
++    glGenBuffers(1, &_sortedIndexSsbo);
++
++    loadPlyFile(absPath(_filePath.value()));
++}
++
++void RenderableGaussianSplat::deinitializeGL() {
++    if (_splatSsbo != 0) {
++        glDeleteBuffers(1, &_splatSsbo);
++        _splatSsbo = 0;
++    }
++    if (_sortedIndexSsbo != 0) {
++        glDeleteBuffers(1, &_sortedIndexSsbo);
++        _sortedIndexSsbo = 0;
++    }
++    if (_vao != 0) {
++        glDeleteVertexArrays(1, &_vao);
++        _vao = 0;
++    }
++
++    global::renderEngine->removeRenderProgram(_shaderProgram.get());
++    _shaderProgram = nullptr;
++}
++
++void RenderableGaussianSplat::loadPlyFile(const std::filesystem::path& path) {
++    std::ifstream file(path, std::ios::binary);
++    if (!file.is_open()) {
++        LERROR(std::format("Failed to open Gaussian splat PLY file: {}", path));
++        return;
++    }
++
++    std::string line;
++    size_t vertexCount = 0;
++    bool isBinaryLittleEndian = false;
++    std::vector<std::string> propertyNames;
++
++    while (std::getline(file, line)) {
++        if (!line.empty() && line.back() == '\r') {
++            line.pop_back();
++        }
++        if (line == "end_header") {
++            break;
++        }
++        std::istringstream iss(line);
++        std::string token;
++        iss >> token;
++        if (token == "format") {
++            std::string formatType;
++            iss >> formatType;
++            isBinaryLittleEndian = (formatType == "binary_little_endian");
++        }
++        else if (token == "element") {
++            std::string elemType;
++            iss >> elemType;
++            if (elemType == "vertex") {
++                iss >> vertexCount;
++            }
++        }
++        else if (token == "property") {
++            std::string propType, propName;
++            iss >> propType >> propName;
++            propertyNames.push_back(propName);
++        }
++    }
++
++    if (!isBinaryLittleEndian || vertexCount == 0 || propertyNames.empty()) {
++        LERROR(std::format("Unsupported or empty PLY format in: {}", path));
++        return;
++    }
++
++    auto findPropIndex = [&](const std::string& name) -> int {
++        auto it = std::find(propertyNames.begin(), propertyNames.end(), name);
++        return (it != propertyNames.end()) ?
++            static_cast<int>(std::distance(propertyNames.begin(), it)) : -1;
++    };
++
++    const int idxX = findPropIndex("x");
++    const int idxY = findPropIndex("y");
++    const int idxZ = findPropIndex("z");
++    const int idxDc0 = findPropIndex("f_dc_0");
++    const int idxDc1 = findPropIndex("f_dc_1");
++    const int idxDc2 = findPropIndex("f_dc_2");
++    const int idxOpacity = findPropIndex("opacity");
++    const int idxScale0 = findPropIndex("scale_0");
++    const int idxScale1 = findPropIndex("scale_1");
++    const int idxScale2 = findPropIndex("scale_2");
++    const int idxRot0 = findPropIndex("rot_0");
++    const int idxRot1 = findPropIndex("rot_1");
++    const int idxRot2 = findPropIndex("rot_2");
++    const int idxRot3 = findPropIndex("rot_3");
++
++    if (idxX < 0 || idxY < 0 || idxZ < 0 || idxOpacity < 0 ||
++        idxScale0 < 0 || idxRot0 < 0)
++    {
++        LERROR(std::format("PLY file missing required 3DGS attributes: {}", path));
++        return;
++    }
++
++    const size_t floatsPerVertex = propertyNames.size();
++    std::vector<float> rawVertexData(floatsPerVertex);
++
++    _cpuSplats.clear();
++    _cpuSplats.reserve(vertexCount);
++
++    for (size_t i = 0; i < vertexCount; ++i) {
++        file.read(
++            reinterpret_cast<char*>(rawVertexData.data()),
++            floatsPerVertex * sizeof(float)
++        );
++        if (!file) {
++            break;
++        }
++
++        GaussianSplatGPU splat{};
++        splat.position = glm::vec4(
++            rawVertexData[idxX],
++            rawVertexData[idxY],
++            rawVertexData[idxZ],
++            1.0f
++        );
++
++        if (idxDc0 >= 0 && idxDc1 >= 0 && idxDc2 >= 0) {
++            splat.color_dc = glm::vec4(
++                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc0]),
++                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc1]),
++                std::max(0.0f, 0.5f + SH_C0 * rawVertexData[idxDc2]),
++                1.0f
++            );
++        }
++        else {
++            splat.color_dc = glm::vec4(1.0f);
++        }
++
++        const float rawOp = rawVertexData[idxOpacity];
++        const float alpha = 1.0f / (1.0f + std::exp(-rawOp));
++
++        const glm::vec3 scale(
++            std::exp(rawVertexData[idxScale0]),
++            std::exp(rawVertexData[idxScale1]),
++            std::exp(rawVertexData[idxScale2])
++        );
++
++        glm::quat q(
++            rawVertexData[idxRot0],
++            rawVertexData[idxRot1],
++            rawVertexData[idxRot2],
++            rawVertexData[idxRot3]
++        );
++        q = glm::normalize(q);
++
++        const glm::mat3 R = glm::mat3_cast(q);
++        const glm::mat3 S = glm::mat3(
++            scale.x, 0.0f, 0.0f,
++            0.0f, scale.y, 0.0f,
++            0.0f, 0.0f, scale.z
++        );
++        const glm::mat3 M = R * S;
++        const glm::mat3 Sigma = M * glm::transpose(M);
++
++        splat.cov3d_col0 = glm::vec4(
++            Sigma[0][0], Sigma[0][1], Sigma[0][2], Sigma[1][1]
++        );
++        splat.cov3d_col1 = glm::vec4(
++            Sigma[1][2], Sigma[2][2], alpha, 0.0f
++        );
++
++        _cpuSplats.push_back(splat);
++    }
++
++    _sortedIndices.resize(_cpuSplats.size());
++    std::iota(_sortedIndices.begin(), _sortedIndices.end(), 0u);
++    _dataDirty = true;
++
++    LINFO(std::format("Loaded {} Gaussian splats from {}", _cpuSplats.size(), path));
++}
++
++void RenderableGaussianSplat::sortSplatsByDepth(const glm::dmat4& modelViewTransform) {
++    const size_t count = _cpuSplats.size();
++    if (count == 0) {
++        return;
++    }
++
++    const double m02 = modelViewTransform[0][2];
++    const double m12 = modelViewTransform[1][2];
++    const double m22 = modelViewTransform[2][2];
++    const double m32 = modelViewTransform[3][2];
++
++    std::vector<float> depths(count);
++    for (size_t i = 0; i < count; ++i) {
++        const glm::vec4& p = _cpuSplats[i].position;
++        depths[i] = static_cast<float>(
++            m02 * p.x + m12 * p.y + m22 * p.z + m32
++        );
++    }
++
++    std::iota(_sortedIndices.begin(), _sortedIndices.end(), 0u);
++
++    std::sort(
++        _sortedIndices.begin(),
++        _sortedIndices.end(),
++        [&depths](uint32_t a, uint32_t b) {
++            return depths[a] < depths[b];
++        }
++    );
++}
++
++void RenderableGaussianSplat::update(const UpdateData&) {
++    if (_dataDirty && !_cpuSplats.empty()) {
++        glBindBuffer(GL_SHADER_STORAGE_BUFFER, _splatSsbo);
++        glBufferData(
++            GL_SHADER_STORAGE_BUFFER,
++            _cpuSplats.size() * sizeof(GaussianSplatGPU),
++            _cpuSplats.data(),
++            GL_STATIC_DRAW
++        );
++
++        glBindBuffer(GL_SHADER_STORAGE_BUFFER, _sortedIndexSsbo);
++        glBufferData(
++            GL_SHADER_STORAGE_BUFFER,
++            _sortedIndices.size() * sizeof(uint32_t),
++            _sortedIndices.data(),
++            GL_DYNAMIC_DRAW
++        );
++
++        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
++        _dataDirty = false;
++    }
++}
++
++void RenderableGaussianSplat::render(const RenderData& data, RendererTasks&) {
++    if (_cpuSplats.empty() || !_shaderProgram) {
++        return;
++    }
++
++    const glm::dmat4 modelTransform = calcModelTransform(data);
++    const glm::dmat4 modelViewTransform =
++        data.camera.combinedViewMatrix() * modelTransform;
++    const glm::mat4 projectionTransform = data.camera.projectionMatrix();
++
++    sortSplatsByDepth(modelViewTransform);
++
++    glBindBuffer(GL_SHADER_STORAGE_BUFFER, _sortedIndexSsbo);
++    glBufferSubData(
++        GL_SHADER_STORAGE_BUFFER,
++        0,
++        _sortedIndices.size() * sizeof(uint32_t),
++        _sortedIndices.data()
++    );
++
++    GLboolean depthMaskEnabled = GL_TRUE;
++    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMaskEnabled);
++
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++    glDepthMask(GL_FALSE);
++
++    _shaderProgram->activate();
++
++    GLint viewport[4];
++    glGetIntegerv(GL_VIEWPORT, viewport);
++    const float width = static_cast<float>(viewport[2]);
++    const float height = static_cast<float>(viewport[3]);
++    const float focalX = projectionTransform[0][0] * width * 0.5f;
++    const float focalY = projectionTransform[1][1] * height * 0.5f;
++
++    _shaderProgram->setUniform(
++        "modelViewTransform",
++        glm::mat4(modelViewTransform)
++    );
++    _shaderProgram->setUniform("projectionTransform", projectionTransform);
++    _shaderProgram->setUniform("viewportSize", glm::vec2(width, height));
++    _shaderProgram->setUniform("focalX", focalX);
++    _shaderProgram->setUniform("focalY", focalY);
++    _shaderProgram->setUniform("scaleMultiplier", _scaleMultiplier.value());
++    _shaderProgram->setUniform("globalOpacity", _opacity.value());
++
++    glBindVertexArray(_vao);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _splatSsbo);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _sortedIndexSsbo);
++
++    glDrawArraysInstanced(
++        GL_TRIANGLE_STRIP,
++        0,
++        4,
++        static_cast<GLsizei>(_cpuSplats.size())
++    );
++
++    glBindVertexArray(0);
++    _shaderProgram->deactivate();
++
++    glDepthMask(depthMaskEnabled);
++    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++}
++
++} // namespace openspace
+\ No newline at end of file
+diff --git a/modules/gaussiansplatting/rendering/renderablegaussiansplat.h b/modules/gaussiansplatting/rendering/renderablegaussiansplat.h
+new file mode 100644
+index 0000000..0fd456e
+--- /dev/null
++++ b/modules/gaussiansplatting/rendering/renderablegaussiansplat.h
+@@ -0,0 +1,90 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#ifndef __OPENSPACE_MODULE_GAUSSIANSPLATTING___RENDERABLEGAUSSIANSPLAT___H__
++#define __OPENSPACE_MODULE_GAUSSIANSPLATTING___RENDERABLEGAUSSIANSPLAT___H__
++
++#include <openspace/rendering/renderable.h>
++
++#include <glbinding/gl/gl.h>
++#include <openspace/opengl/programobject.h>
++#include <openspace/properties/misc/stringproperty.h>
++#include <openspace/properties/scalar/boolproperty.h>
++#include <openspace/properties/scalar/floatproperty.h>
++#include <openspace/properties/scalar/intproperty.h>
++#include <glm/glm.hpp>
++#include <filesystem>
++#include <memory>
++#include <vector>
++
++namespace openspace {
++
++struct RenderData;
++struct UpdateData;
++struct Documentation;
++
++class RenderableGaussianSplat : public Renderable {
++public:
++    explicit RenderableGaussianSplat(const Dictionary& dictionary);
++    ~RenderableGaussianSplat() override = default;
++
++    void initializeGL() override;
++    void deinitializeGL() override;
++
++    void render(const RenderData& data, RendererTasks& rendererTask) override;
++    void update(const UpdateData& data) override;
++
++    static openspace::Documentation Documentation();
++
++private:
++    struct alignas(16) GaussianSplatGPU {
++        glm::vec4 position;     // xyz = local position, w = unused/padding
++        glm::vec4 cov3d_col0;   // Upper-triangular 3D covariance: (xx, xy, xz, yy)
++        glm::vec4 cov3d_col1;   // Remaining 3D covariance + opacity: (yz, zz, opacity, pad)
++        glm::vec4 color_dc;     // Base RGB (SH band 0) + padding
++    };
++
++    void loadPlyFile(const std::filesystem::path& path);
++    void sortSplatsByDepth(const glm::dmat4& modelViewTransform);
++
++    StringProperty _filePath;
++    FloatProperty _opacity;
++    FloatProperty _scaleMultiplier;
++    IntProperty _shDegree;
++    BoolProperty _enableFrustumCulling;
++
++    std::unique_ptr<opengl::ProgramObject> _shaderProgram;
++
++    gl::GLuint _vao = 0;
++    gl::GLuint _splatSsbo = 0;
++    gl::GLuint _sortedIndexSsbo = 0;
++
++    std::vector<GaussianSplatGPU> _cpuSplats;
++    std::vector<uint32_t> _sortedIndices;
++    bool _dataDirty = false;
++};
++
++} // namespace openspace
++
++#endif // __OPENSPACE_MODULE_GAUSSIANSPLATTING___RENDERABLEGAUSSIANSPLATT___H__
+\ No newline at end of file
+diff --git a/modules/gaussiansplatting/shaders/splat_fs.glsl b/modules/gaussiansplatting/shaders/splat_fs.glsl
+new file mode 100644
+index 0000000..983ac7e
+--- /dev/null
++++ b/modules/gaussiansplatting/shaders/splat_fs.glsl
+@@ -0,0 +1,57 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#include "fragment.glsl"
++
++in vec2 vFragPos;
++in vec4 vColor;
++in vec3 vConic;
++in vec4 vViewPos;
++
++Fragment getFragment() {
++    // Evaluate full 2D Gaussian quadratic form: -0.5 * (a*x^2 + 2*b*x*y + c*y^2)
++    float power = -0.5 * (
++        vConic.x * vFragPos.x * vFragPos.x +
++        2.0 * vConic.y * vFragPos.x * vFragPos.y +
++        vConic.z * vFragPos.y * vFragPos.y
++    );
++
++    if (power > 0.0) {
++        discard;
++    }
++
++    // vColor.a already includes globalOpacity from splat_vs.glsl
++    float alpha = min(0.99, vColor.a * exp(power));
++    if (alpha < 1.0 / 255.0) {
++        discard;
++    }
++
++    Fragment frag;
++    // Premultiplied alpha output matching GL_ONE, GL_ONE_MINUS_SRC_ALPHA
++    frag.color = vec4(vColor.rgb * alpha, alpha);
++    frag.depth = gl_FragCoord.z;
++    frag.gPosition = vViewPos;
++    frag.gNormal = vec4(0.0, 0.0, 1.0, 0.0);
++    return frag;
++}
+\ No newline at end of file
+diff --git a/modules/gaussiansplatting/shaders/splat_vs.glsl b/modules/gaussiansplatting/shaders/splat_vs.glsl
+new file mode 100644
+index 0000000..0a4bc66
+--- /dev/null
++++ b/modules/gaussiansplatting/shaders/splat_vs.glsl
+@@ -0,0 +1,129 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#version __CONTEXT__
++
++struct GaussianSplat {
++    vec4 position;    // xyz local coords
++    vec4 cov3d_col0;  // (xx, xy, xz, yy)
++    vec4 cov3d_col1;  // (yz, zz, opacity, pad)
++    vec4 color_dc;    // rgb
++};
++
++layout(std430, binding = 0) readonly buffer SplatBuffer {
++    GaussianSplat splats[];
++};
++
++layout(std430, binding = 1) readonly buffer IndexBuffer {
++    uint sortedIndices[];
++};
++
++// OpenSpace passes camera-relative double-precision transforms converted to float on CPU
++uniform mat4 modelViewTransform;
++uniform mat4 projectionTransform;
++uniform vec2 viewportSize;
++uniform float focalX;
++uniform float focalY;
++uniform float scaleMultiplier;
++uniform float globalOpacity;
++
++out vec2 vFragPos;      // Local quad coordinates [-3, 3] sigma
++out vec4 vColor;        // Base RGB + combined alpha
++out vec3 vConic;        // Inverse 2D covariance (a, b, c) for Gaussian evaluation
++out vec4 vViewPos;      // View-space position for OpenSpace G-buffer
++
++// Quad corners for glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, splatCount)
++const vec2 quadVertices[4] = vec2[4](
++    vec2(-1.0, -1.0),
++    vec2( 1.0, -1.0),
++    vec2(-1.0,  1.0),
++    vec2( 1.0,  1.0)
++);
++
++void main() {
++    uint splatIdx = sortedIndices[gl_InstanceID];
++    GaussianSplat s = splats[splatIdx];
++
++    // 1. Transform center to camera-relative eye space
++    vec4 viewPos = modelViewTransform * vec4(s.position.xyz, 1.0);
++
++    // Near-plane / behind-camera culling (OpenGL camera looks down -Z)
++    if (viewPos.z >= -0.05) {
++        gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // Clip outside NDC
++        return;
++    }
++
++    // 2. Reconstruct symmetric 3D covariance matrix (scaled)
++    float scaleSq = scaleMultiplier * scaleMultiplier;
++    mat3 Vrk = mat3(
++        s.cov3d_col0.x, s.cov3d_col0.y, s.cov3d_col0.z,
++        s.cov3d_col0.y, s.cov3d_col0.w, s.cov3d_col1.x,
++        s.cov3d_col0.z, s.cov3d_col1.x, s.cov3d_col1.y
++    ) * scaleSq;
++
++    // 3. EWA Splatting Jacobian (projecting 3D covariance to 2D ray space)
++    float invZ = 1.0 / viewPos.z;
++    float invZ2 = invZ * invZ;
++    mat3 J = mat3(
++        focalX * invZ, 0.0, -(focalX * viewPos.x) * invZ2,
++        0.0, focalY * invZ, -(focalY * viewPos.y) * invZ2,
++        0.0, 0.0, 0.0
++    );
++
++    mat3 W = mat3(modelViewTransform);
++    mat3 T = transpose(J) * W;
++    mat3 cov2d_mat = T * Vrk * transpose(T);
++
++    // Add low-pass filter (0.3 px^2) to prevent sub-pixel aliasing
++    float a = cov2d_mat[0][0] + 0.3;
++    float b = cov2d_mat[0][1];
++    float c = cov2d_mat[1][1] + 0.3;
++
++    // 4. Compute inverse 2D covariance (conic) and eigenvalues for quad sizing
++    float det = a * c - b * b;
++    if (det <= 0.0) {
++        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
++        return;
++    }
++    float invDet = 1.0 / det;
++    vConic = vec3(c * invDet, -b * invDet, a * invDet);
++
++    float mid = 0.5 * (a + c);
++    float disc = max(0.1, mid * mid - det);
++    float lambda1 = mid + sqrt(disc);
++    float lambda2 = mid - sqrt(disc);
++    float radiusPx = ceil(3.0 * sqrt(max(lambda1, lambda2)));
++
++    // 5. Offset quad vertex in NDC space
++    vec4 clipCenter = projectionTransform * viewPos;
++    vec2 ndcCenter = clipCenter.xy / clipCenter.w;
++
++    vec2 corner = quadVertices[gl_VertexID];
++    vec2 ndcOffset = (corner * radiusPx * 2.0) / viewportSize;
++
++    gl_Position = vec4(ndcCenter + ndcOffset, clipCenter.z / clipCenter.w, 1.0);
++    vFragPos = corner * radiusPx;
++    vColor = vec4(s.color_dc.rgb, s.cov3d_col1.z * globalOpacity);
++    vViewPos = viewPos;
++}
+\ No newline at end of file
+-- 
+2.54.0 (Apple Git-157)
+

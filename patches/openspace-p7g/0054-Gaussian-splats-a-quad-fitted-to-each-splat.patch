@@ -1,0 +1,70 @@
+From 6dd1511939f90f8f4ba48dbccf60550346b7888b Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 03:31:06 +0000
+Subject: [PATCH] Gaussian splats: a quad fitted to each splat
+
+The vertex shader drew every splat as an upright square, ceil(3 sigma) of its longest axis
+and never under 6 x 6 pixels. Now the quad is the bounding box of the splat's ellipse at
+3 sigma, as the reference rasteriser cuts it, or nearer where its alpha falls to 1/255 first
+(where the fragment shader already discards). In the P7g flight's worst tile this removes
+about two thirds of the fragments (modelled; STUDY-DOMEBASE-SPLAT.md).
+
+Port: P7g step 2, part 0. The consultant's draft cut at alpha 1/255 only; the 3 sigma cut
+chosen by Dave on 17 Dec (RESULT-P7g-quad.md).
+---
+ .../gaussiansplatting/shaders/splat_vs.glsl   | 25 ++++++++++++-------
+ 1 file changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/modules/gaussiansplatting/shaders/splat_vs.glsl b/modules/gaussiansplatting/shaders/splat_vs.glsl
+index 19dcaa6..9396021 100644
+--- a/modules/gaussiansplatting/shaders/splat_vs.glsl
++++ b/modules/gaussiansplatting/shaders/splat_vs.glsl
+@@ -120,7 +120,7 @@ void main() {
+     float b = cov2d_mat[0][1];
+     float c = cov2d_mat[1][1] + 0.3;
+ 
+-    // 4. Compute inverse 2D covariance (conic) and eigenvalues for quad sizing
++    // 4. Compute inverse 2D covariance (conic) for the fragment shader
+     float det = a * c - b * b;
+     if (det <= 0.0) {
+         gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+@@ -129,14 +129,21 @@ void main() {
+     float invDet = 1.0 / det;
+     vConic = vec3(c * invDet, -b * invDet, a * invDet);
+ 
+-    float mid = 0.5 * (a + c);
+-    float disc = max(0.1, mid * mid - det);
+-    float lambda1 = mid + sqrt(disc);
+-    float lambda2 = mid - sqrt(disc);
++    // The quad is the bounding box of the ellipse at 3 sigma, as the reference rasteriser
++    // cuts each splat, or nearer where the splat's alpha falls to 1/255 first (the fragment
++    // shader discards below that): along each axis, that many sigmas of the 2D covariance.
++    // (Was an upright square of ceil(3 sigma) of the longest axis, never under 6 x 6 pixels:
++    // far away, almost three quarters of the fragments were discarded.)
++    float splatAlpha = s.cov3d_col1.z * globalOpacity;
++    if (splatAlpha * 255.0 <= 1.0) {
++        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
++        return;
++    }
++    float sigmas = min(3.0, sqrt(2.0 * log(splatAlpha * 255.0)));
+     // At most the face's size: a nearer splat can't usefully cover more
+-    float radiusPx = min(
+-        ceil(3.0 * sqrt(max(lambda1, lambda2))),
+-        max(viewportSize.x, viewportSize.y)
++    vec2 radiusPx = min(
++        sigmas * sqrt(vec2(a, c)),
++        vec2(max(viewportSize.x, viewportSize.y))
+     );
+ 
+     // 5. Offset quad vertex in NDC space
+@@ -152,6 +159,6 @@ void main() {
+         vec4((ndcCenter + ndcOffset) * clipCenter.w, clipCenter.z, clipCenter.w)
+     );
+     vFragPos = corner * radiusPx;
+-    vColor = vec4(s.color_dc.rgb * brightness, s.cov3d_col1.z * globalOpacity);
++    vColor = vec4(s.color_dc.rgb * brightness, splatAlpha);
+     vViewPos = viewPos;
+ }
+-- 
+2.54.0 (Apple Git-157)
+

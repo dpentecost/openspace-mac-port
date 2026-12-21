@@ -1,0 +1,31 @@
+From ed2507af83dc9029889bc62f34599b3f31ee4cba Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 01:02:21 -0500
+Subject: [PATCH] RenderableNodeLine: a valid normal for the atmosphere pass
+
+Inside an atmosphere the deferred atmosphere shader lights every fragment as ground using its
+normal. The line shader wrote (0, 0, 0, 1), which normalises to NaN, so node lines in front of
+the ground came out black (P7g: the archaeoastronomy kit's axes over Palenque). Write
+(0, 0, 1, 0), as the Gaussian splats do (patch 0053).
+---
+ modules/base/shaders/line_fs.glsl | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/modules/base/shaders/line_fs.glsl b/modules/base/shaders/line_fs.glsl
+index a78c7d583..4e3ea3dac 100644
+--- a/modules/base/shaders/line_fs.glsl
++++ b/modules/base/shaders/line_fs.glsl
+@@ -48,6 +48,9 @@ Fragment getFragment() {
+ #endif
+   frag.depth = in_data.depth;
+   frag.gPosition = in_data.positionViewSpace;
+-  frag.gNormal = vec4(0.0, 0.0, 0.0, 1.0);
++  // osmac (P7g): a valid normal, as the splats (0053). Inside an atmosphere the deferred
++  // atmosphere pass lights every fragment as ground with its normal: (0, 0, 0) normalises to
++  // NaN and the line came out black (the archaeoastronomy kit's axes over Palenque)
++  frag.gNormal = vec4(0.0, 0.0, 1.0, 0.0);
+   return frag;
+ }
+-- 
+2.54.0 (Apple Git-157)
+

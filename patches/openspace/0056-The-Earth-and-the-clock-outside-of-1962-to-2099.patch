@@ -1,0 +1,1609 @@
+From fe6f80ee46c1b8a5824f19752ba168283748e276 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 16:26:08 -0500
+Subject: [PATCH 56/59] The Earth and the clock outside of 1962 to 2099
+
+Outside the ITRF93 kernels' range the Earth was IAU_EARTH, whose pole moves on a straight line and
+whose rotation ignores Delta T, and the clock was SPICE's UTC, a uniform time: at 3114 B.C. the pole
+was 27 degrees and the Earth's turn 28 degrees off. Both now come from one module,
+util/earthorientation: precession for long spans (ERFA's eraLtpb, Vondrak et al. 2011), IAU 2000A
+nutation, and the rotation from Delta T as Skyfield 1.55 models it. Dates before 1962-01-01 and
+after 2099-08-24 are universal time, both ways; between them nothing changes, to the last digit.
+
+- SpiceManager answers to the frames OPENSPACE_EARTH, OPENSPACE_EQUATOR_OF_DATE and
+  OPENSPACE_ECLIPTIC_OF_DATE, for rotations and for positions
+- dates that OpenSpace writes can be read again, B.C. and before 100 A.D. too; a date that can't be
+  read is a warning and leaves the time alone
+- Lua: openspace.time.deltaT, jd, longCount, fromLongCount
+- TimeManager.DeltaTOffset moves the Earth and the clock together, for the uncertainty of Delta T
+- OSMAC_HISTORICAL_TIME=0 turns it off
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../planets/earth/transforms.asset            |  14 +-
+ include/openspace/scene/rotation.h            |   1 +
+ include/openspace/util/earthorientation.h     | 104 +++++++
+ include/openspace/util/spicemanager.h         |  56 ++--
+ include/openspace/util/timemanager.h          |   2 +
+ modules/globebrowsing/src/timequantizer.cpp   |   6 +-
+ src/CMakeLists.txt                            |   4 +
+ src/documentation/verifier.cpp                |  11 +
+ src/scene/rotation.cpp                        |   8 +-
+ src/topic/topics/timetopic.cpp                |  24 +-
+ src/util/deltattable.inl                      | 269 ++++++++++++++++++
+ src/util/earthorientation.cpp                 | 237 +++++++++++++++
+ src/util/spicemanager.cpp                     | 208 ++++++++++++--
+ src/util/time.cpp                             |  19 +-
+ src/util/time_lua.inl                         | 145 +++++++++-
+ src/util/timemanager.cpp                      |  23 ++
+ vcpkg.json                                    |   1 +
+ 17 files changed, 1062 insertions(+), 70 deletions(-)
+ create mode 100644 include/openspace/util/earthorientation.h
+ create mode 100644 src/util/deltattable.inl
+ create mode 100644 src/util/earthorientation.cpp
+
+diff --git a/data/assets/scene/solarsystem/planets/earth/transforms.asset b/data/assets/scene/solarsystem/planets/earth/transforms.asset
+index 686e52797..b863a5286 100644
+--- a/data/assets/scene/solarsystem/planets/earth/transforms.asset
++++ b/data/assets/scene/solarsystem/planets/earth/transforms.asset
+@@ -65,6 +65,11 @@ local EarthInertial = {
+   }
+ }
+ 
++-- The Earth of the whole timeline below: ITRF93 in its range, and outside of it the
++-- long-term model of precession, nutation, and Delta T in util/earthorientation.h, which the
++-- clock shares. Scripts that need the Earth of the scene ask SPICE functions for this frame
++local SceneEarthFrame = "OPENSPACE_EARTH"
++
+ local EarthIAU = {
+   Identifier = "EarthIAU",
+   Parent = EarthCenter.Identifier,
+@@ -76,7 +81,7 @@ local EarthIAU = {
+         -- coverage, which starts at 1962-01-20
+         ["1962-01-21T00:00:00"] = {
+           Type = "SpiceRotation",
+-          SourceFrame = coreKernels.Frame.Earth,
++          SourceFrame = SceneEarthFrame,
+           DestinationFrame = coreKernels.Frame.Galactic
+         },
+         ["1962-01-22T00:00:00"] = {
+@@ -87,7 +92,7 @@ local EarthIAU = {
+         -- The ITRF93 coverage ends at 2099-08-25
+         ["2099-08-24T00:00:00"] = {
+           Type = "SpiceRotation",
+-          SourceFrame = coreKernels.Frame.Earth,
++          SourceFrame = SceneEarthFrame,
+           DestinationFrame = coreKernels.Frame.Galactic
+         }
+       },
+@@ -101,8 +106,9 @@ local EarthIAU = {
+     Hidden = true,
+     Description = [[The body-fixed rotation of the Earth. Between 1962-01-22 and 2099-08-24
+       the high-precision ITRF93 frame is used, which includes precession, nutation, and
+-      polar motion. Outside of this time range, the lower-precision IAU_EARTH frame is
+-      used instead.]]
++      polar motion. Outside of this time range, the precession of Vondrak et al. (2011), the
++      IAU 2000A nutation, and the Delta T of Stephenson, Morrison, Hohenkerk, and Zawilski
++      are used, which hold for many thousands of years.]]
+   }
+ }
+ 
+diff --git a/include/openspace/scene/rotation.h b/include/openspace/scene/rotation.h
+index 7031c5f17..2ba1a4c1b 100644
+--- a/include/openspace/scene/rotation.h
++++ b/include/openspace/scene/rotation.h
+@@ -88,6 +88,7 @@ private:
+     bool _needsUpdate = true;
+     mm_unique_ptr<TimeFrame> _timeFrame;
+     double _cachedTime = -std::numeric_limits<double>::max();
++    int _cachedRevision = 0;
+     glm::dmat3 _cachedMatrix = glm::dmat3(1.0);
+ };
+ 
+diff --git a/include/openspace/util/earthorientation.h b/include/openspace/util/earthorientation.h
+new file mode 100644
+index 000000000..11b3937cd
+--- /dev/null
++++ b/include/openspace/util/earthorientation.h
+@@ -0,0 +1,104 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#ifndef __OPENSPACE_CORE___EARTHORIENTATION___H__
++#define __OPENSPACE_CORE___EARTHORIENTATION___H__
++
++#include <openspace/glm.h>
++#include <string_view>
++
++/**
++ * The Earth's orientation and the clock for dates far from today (OpenSpace Mac port, P8).
++ *
++ * Between 1962-01-22 and 2099-08-24 the Earth is oriented by SPICE's ITRF93 kernels, and
++ * the clock is SPICE's UTC. Outside that range there are no measurements, and this file
++ * provides both from one Delta T (TT - UT1), so that they can't disagree:
++ *
++ *  - the Earth's orientation: precession for long spans (Vondrak, Capitaine and Wallace
++ *    2011), IAU 2000A nutation, and the rotation angle from UT1 = TT - Delta T;
++ *  - the clock: a date before 1962-01-01 or after 2099-08-24 means universal time.
++ *
++ * Delta T is the model of Skyfield 1.55: the splines of Stephenson, Morrison, Hohenkerk
++ * and Zawilski (2020 table), joined to the long-term parabola of Stephenson, Morrison and
++ * Hohenkerk (2016). In the year after 2099-08-24 it is eased in from 69.184 s, the value
++ * SPICE's UTC holds there.
++ *
++ * All times are ephemeris times: seconds past J2000, TDB (which is TT within 2 ms).
++ * The environment variable `OSMAC_HISTORICAL_TIME=0` turns both off: the Earth is then
++ * IAU_EARTH outside the ITRF93 range and all dates are SPICE's UTC, as in OpenSpace.
++ */
++namespace openspace::earthorientation {
++
++/// The frame name that SpiceManager answers to with the Earth as the scene shows it, at
++/// any date: ITRF93 in its range, and `j2000ToEarth` outside it
++constexpr std::string_view FrameName = "OPENSPACE_EARTH";
++
++/// The mean equator and equinox, and the mean ecliptic and equinox, of the date
++constexpr std::string_view EquatorOfDateName = "OPENSPACE_EQUATOR_OF_DATE";
++constexpr std::string_view EclipticOfDateName = "OPENSPACE_ECLIPTIC_OF_DATE";
++
++bool isEnabled();
++
++/// The largest Delta T offset that is accepted, in seconds, in both directions
++constexpr double MaxOffset = 172800.0;
++
++/**
++ * Delta T is uncertain by hours in deep time. This offset, in seconds, is added to the
++ * model, and moves the Earth and the clock together. It fades out over December 1961, has
++ * no effect until 2099-08-24, and fades in over the year after that.
++ */
++void setDeltaTOffset(double seconds);
++double deltaTOffset();
++
++/// Counts the changes of the offset, so that cached orientations can notice them
++int revision();
++
++/// The Delta T model alone, without offset and easing
++double modelDeltaT(double et);
++
++/// The Delta T that the Earth and the clock use
++double deltaT(double et);
++
++/// Whether the ITRF93 range covers \p et: the scene's Earth uses ITRF93 there
++bool isInItrfRange(double et);
++
++/// J2000 to the Earth-fixed frame, from the long-term model
++glm::dmat3 j2000ToEarth(double et);
++
++/// J2000 to the mean equator or ecliptic of the date, from the same precession
++glm::dmat3 j2000ToEquatorOfDate(double et);
++glm::dmat3 j2000ToEclipticOfDate(double et);
++
++/**
++ * SPICE's UTC text stands for a number, "SPICE's clock": the ephemeris time that SPICE
++ * would convert to that text. These two convert between a moment and the SPICE clock value
++ * whose text is the moment's universal time. They return their argument unchanged, to the
++ * last bit, between 1962-01-01 and 2099-08-24.
++ */
++double spiceClockFromEt(double et);
++double etFromSpiceClock(double clock);
++
++} // namespace openspace::earthorientation
++
++#endif // __OPENSPACE_CORE___EARTHORIENTATION___H__
+diff --git a/include/openspace/util/spicemanager.h b/include/openspace/util/spicemanager.h
+index 2ce0d788b..901d43e8e 100644
+--- a/include/openspace/util/spicemanager.h
++++ b/include/openspace/util/spicemanager.h
+@@ -34,6 +34,7 @@
+ #include <array>
+ #include <filesystem>
+ #include <map>
++#include <optional>
+ #include <string>
+ #include <vector>
+ #include <set>
+@@ -407,6 +408,12 @@ public:
+     double ephemerisTimeFromDate(const std::string& timeString) const;
+     double ephemerisTimeFromDate(const char* timeString) const;
+ 
++    /**
++     * The same conversion for a date that a person has typed. A date that can't be read is
++     * logged as a warning and returned as `std::nullopt`.
++     */
++    std::optional<double> readDate(const std::string& timeString) const;
++
+     /**
+      * Converts the passed \p ephemerisTime into a human-readable date string with a
+      * specific \p formatString.
+@@ -437,38 +444,7 @@ public:
+         const char (&format)[N] = "YYYY MON DDTHR:MN:SC.### ::RND") const
+     {
+         static_assert(N != 0, "Format must not be empty");
+-        assert_msg(N >= bufferSize - 1, "Buffer size too small");
+-
+-        timout_c(ephemerisTime, format, bufferSize, outBuf);
+-        if (failed_c()) {
+-            throwSpiceError(std::format(
+-                "Error converting ephemeris time '{}' to date with format '{}'",
+-                    ephemerisTime, format
+-            ));
+-        }
+-
+-        if (outBuf[0] == '*') {
+-            // The conversion failed and we need to use et2utc
+-            constexpr int SecondsPrecision = 3;
+-            et2utc_c(ephemerisTime, "C", SecondsPrecision, bufferSize, outBuf);
+-            // We want to move the B.C. part to the beginning of the string so that we can
+-            // identify B.C. years by inspecting the first character of `outBuf`
+-            const char* bcPos = std::strstr(outBuf, "B.C.");
+-            if (bcPos) {
+-                const size_t bcLength = 4;
+-                const size_t prefixYearLength = bcPos - outBuf;
+-                // Create temporary storage
+-                char* tmp = reinterpret_cast<char*>(
+-                    global::memoryManager->TemporaryMemory.allocate(prefixYearLength)
+-                );
+-                // Copy year into tmp buffer
+-                std::memcpy(tmp, outBuf, prefixYearLength);
+-                // Copy B.C. to beginning of outBuf, + 1 to add a space ' ' after B.C.
+-                std::memcpy(outBuf, "B.C. ", bcLength + 1);
+-                // Copy year to after B.C
+-                std::memcpy(outBuf + bcLength + 1 , tmp, prefixYearLength);
+-            }
+-        }
++        formatDate(ephemerisTime, format, outBuf, bufferSize, true);
+     }
+ 
+     std::string dateFromEphemerisTime(double ephemerisTime, const char* format);
+@@ -1009,6 +985,22 @@ private:
+     glm::dmat3 getEstimatedTransformMatrix(const std::string& fromFrame,
+         const std::string& toFrame, double time) const;
+ 
++    /**
++     * The rotation between two frames of which at least one is not a SPICE frame, but one
++     * of the frames named in earthorientation.h (OpenSpace Mac port, P8).
++     */
++    glm::dmat3 portFrameTransform(const std::string& from, const std::string& to,
++        double ephemerisTime) const;
++
++    /**
++     * Writes \p ephemerisTime as a date. Dates before 1962-01-01 and after 2099-08-24 are
++     * universal time (see earthorientation.h), except for a \p format in TDB or TDT. Dates
++     * that the format can't express (B.C., or after 9999) are written as
++     * '3114 B.C. AUG 11 12:00:00.000', or with 'B.C.' first if \p isBcFirst is set.
++     */
++    void formatDate(double ephemerisTime, const char* format, char* outBuf,
++        int bufferSize, bool isBcFirst) const;
++
+     /**
+      * Loads pre defined leap seconds time kernel (naif00012.tls).
+      */
+diff --git a/include/openspace/util/timemanager.h b/include/openspace/util/timemanager.h
+index f642cc1cb..ea1b9cba5 100644
+--- a/include/openspace/util/timemanager.h
++++ b/include/openspace/util/timemanager.h
+@@ -27,6 +27,7 @@
+ 
+ #include <openspace/properties/propertyowner.h>
+ 
++#include <openspace/properties/scalar/doubleproperty.h>
+ #include <openspace/properties/scalar/floatproperty.h>
+ #include <openspace/util/keys.h>
+ #include <openspace/util/syncdata.h>
+@@ -159,6 +160,7 @@ private:
+     FloatProperty _defaultDeltaTimeInterpolationDuration;
+     FloatProperty _defaultPauseInterpolationDuration;
+     FloatProperty _defaultUnpauseInterpolationDuration;
++    DoubleProperty _deltaTOffset;
+ 
+     bool _shouldSetTime = false;
+     Time _timeNextFrame;
+diff --git a/modules/globebrowsing/src/timequantizer.cpp b/modules/globebrowsing/src/timequantizer.cpp
+index 8930726ab..062d14f9b 100644
+--- a/modules/globebrowsing/src/timequantizer.cpp
++++ b/modules/globebrowsing/src/timequantizer.cpp
+@@ -543,7 +543,11 @@ bool TimeQuantizer::quantize(Time& t, bool clamp) {
+         return true;
+     }
+     else if (clamp) {
+-        t.setTime(_timerange.clamp(unquantizedString));
++        // Compared as a time and not as text, since the text of a B.C. date does not fit into
++        // `unquantizedString`
++        const std::string start = std::string(_timerange.start());
++        const bool isBefore = t.j2000Seconds() < Time(start).j2000Seconds();
++        t.setTime(isBefore ? start : std::string(_timerange.end()));
+         return true;
+     }
+     else {
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 6880acbcd..89e1baac5 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -375,6 +375,7 @@ target_sources(
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/distanceconversion.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/downloadeventengine.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/dynamicfilesequencedownloader.h
++    ${PROJECT_SOURCE_DIR}/include/openspace/util/earthorientation.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/ellipsoid.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/factorymanager.h
+     ${PROJECT_SOURCE_DIR}/include/openspace/util/factorymanager.inl
+@@ -688,6 +689,7 @@ target_sources(
+     util/distanceconversion.cpp
+     util/downloadeventengine.cpp
+     util/dynamicfilesequencedownloader.cpp
++    util/earthorientation.cpp
+     util/ellipsoid.cpp
+     util/factorymanager.cpp
+     util/geodetic.cpp
+@@ -759,6 +761,7 @@ find_package(glbinding CONFIG REQUIRED)
+ find_package(unofficial-lua CONFIG REQUIRED)
+ find_package(assimp CONFIG REQUIRED)
+ find_package(Freetype REQUIRED)
++find_package(unofficial-erfa CONFIG REQUIRED)
+ 
+ target_link_libraries(
+   openspace-core
+@@ -781,6 +784,7 @@ target_link_libraries(
+     tiny-process-library::tiny-process-library
+     unofficial::stbimage::stbimage
+     Freetype::Freetype
++    unofficial::erfa::erfa
+ )
+ if (TARGET unofficial::lua::lua)
+   target_link_libraries(openspace-core PUBLIC unofficial::lua::lua)
+diff --git a/src/documentation/verifier.cpp b/src/documentation/verifier.cpp
+index ba6d5cfec..e70a23800 100644
+--- a/src/documentation/verifier.cpp
++++ b/src/documentation/verifier.cpp
+@@ -35,6 +35,7 @@
+ #include <ctime>
+ #include <iomanip>
+ #include <filesystem>
++#include <regex>
+ #include <sstream>
+ #include <utility>
+ 
+@@ -371,6 +372,16 @@ TestResult DateTimeVerifier::operator()(const Dictionary& dict,
+         valid = static_cast<bool>(r);
+     }
+ 
++    // Format 4
++    if (!valid) {
++        // The years before 1 A.D.: "B.C. YYYY MMM DD hh:mm:ss", as the clock writes them, or
++        // "YYYY B.C. MMM DD hh:mm:ss"
++        static const std::regex BeforeChrist = std::regex(
++            "(B\\.C\\. \\d+|\\d+ B\\.C\\.) ([A-Za-z]{3,}|\\d{1,2}) \\d{1,2} \\d{1,2}:\\d{1,2}.*"
++        );
++        valid = std::regex_match(dateTime, BeforeChrist);
++    }
++
+     if (!valid) {
+         res.success = false;
+         TestResult::Offense o = {
+diff --git a/src/scene/rotation.cpp b/src/scene/rotation.cpp
+index 079365671..4768a8f1c 100644
+--- a/src/scene/rotation.cpp
++++ b/src/scene/rotation.cpp
+@@ -27,6 +27,7 @@
+ #include <openspace/documentation/documentation.h>
+ #include <openspace/engine/globals.h>
+ #include <openspace/misc/dictionary.h>
++#include <openspace/util/earthorientation.h>
+ #include <openspace/util/factorymanager.h>
+ #include <openspace/util/memorymanager.h>
+ #include <openspace/util/time.h>
+@@ -99,7 +100,11 @@ const glm::dmat3& Rotation::matrix() const {
+ void Rotation::update(const UpdateData& data) {
+     ZoneScoped;
+ 
+-    if (!_needsUpdate && (data.time.j2000Seconds() == _cachedTime)) {
++    // The Delta T offset turns the Earth without a change of the time
++    const int revision = earthorientation::revision();
++    if (!_needsUpdate && (data.time.j2000Seconds() == _cachedTime) &&
++        (revision == _cachedRevision))
++    {
+         return;
+     }
+ 
+@@ -113,6 +118,7 @@ void Rotation::update(const UpdateData& data) {
+     else {
+         _cachedMatrix = matrix(data);
+         _cachedTime = data.time.j2000Seconds();
++        _cachedRevision = revision;
+         _needsUpdate = false;
+     }
+ }
+diff --git a/src/topic/topics/timetopic.cpp b/src/topic/topics/timetopic.cpp
+index e660a8fbf..bac473be8 100644
+--- a/src/topic/topics/timetopic.cpp
++++ b/src/topic/topics/timetopic.cpp
+@@ -27,14 +27,34 @@
+ #include <openspace/documentation/schema.h>
+ #include <openspace/engine/globals.h>
+ #include <openspace/misc/profiling.h>
++#include <openspace/util/spicemanager.h>
+ #include <openspace/util/timemanager.h>
+ #include <optional>
++#include <string>
+ #include <string_view>
+ 
+ using nlohmann::json;
+ 
+ namespace {
+     constexpr std::chrono::milliseconds TimeUpdateInterval(50);
++
++    // The user interface shows the years B.C. of its "-3114-08-11T12:00:00.000" form with
++    // the time of day. From "B.C. 3114 AUG 11 12:00:00.000" it shows the day only
++    std::string timeForInterface() {
++        using namespace openspace;
++
++        const Time& time = global::timeManager->time();
++        const std::string iso = std::string(time.ISO8601());
++        if (!iso.starts_with("B.C. ")) {
++            return iso;
++        }
++        const std::string year = iso.substr(5, iso.find(' ', 5) - 5);
++        const std::string date = SpiceManager::ref().dateFromEphemerisTime(
++            time.j2000Seconds(),
++            "MM-DDTHR:MN:SC.### ::RND"
++        );
++        return std::format("-{:0>4}-{}", year, date.c_str());
++    }
+ } // namespace
+ 
+ namespace openspace {
+@@ -179,14 +199,14 @@ void TimeTopic::sendCurrentTime() {
+     ZoneScoped;
+ 
+     const json timeJson = {
+-        { "time", global::timeManager->time().ISO8601() }
++        { "time", timeForInterface() }
+     };
+     sendData(timeJson);
+     _lastUpdateTime = std::chrono::system_clock::now();
+ }
+ 
+ void TimeTopic::sendFullTimeData() {
+-    std::string_view currentTime = global::timeManager->time().ISO8601();
++    const std::string currentTime = timeForInterface();
+     const double deltaTime = global::timeManager->deltaTime();
+     const double targetDeltaTime = global::timeManager->targetDeltaTime();
+     const bool isPaused = global::timeManager->isPaused();
+diff --git a/src/util/deltattable.inl b/src/util/deltattable.inl
+new file mode 100644
+index 000000000..18cc8c647
+--- /dev/null
++++ b/src/util/deltattable.inl
+@@ -0,0 +1,269 @@
++// Generated by the OpenSpace Mac port's tools/p8/deltat_table.py from Skyfield 1.55.
++// Do not edit. Delta T = TT - UT1 in seconds: the splines of Stephenson, Morrison,
++// Hohenkerk and Zawilski (the 2020 table), joined to the long-term parabola of
++// Stephenson, Morrison and Hohenkerk (2016), and the IERS's measured values since 1973
++// { from, to (years), a3, a2, a1, a0 }
++{ -1620.0, -1520.0, 0.0, 32.5, -2239.25, 38251.08125 },
++{ -1520.0, -720.0, 1048.2748870967698, 673.2418629032327, -17394.000000000004, 36044.33125 },
++{ -720.0, -100.0, 409.16, 776.247, -9999.586, 20371.848 },
++{ -100.0, 400.0, -503.433, 1303.151, -5822.27, 11557.668 },
++{ 400.0, 1000.0, 1085.087, -298.291, -5671.519, 6535.116 },
++{ 1000.0, 1150.0, -25.346, 184.811, -753.21, 1650.393 },
++{ 1150.0, 1300.0, -24.641, 108.771, -459.628, 1056.647 },
++{ 1300.0, 1500.0, -29.414, 61.953, -421.345, 681.149 },
++{ 1500.0, 1600.0, 16.197, -6.572, -192.841, 292.343 },
++{ 1600.0, 1650.0, 3.018, 10.505, -78.697, 109.127 },
++{ 1650.0, 1720.0, -2.127, 38.333, -68.089, 43.952 },
++{ 1720.0, 1800.0, -37.939, 41.731, 2.507, 12.068 },
++{ 1800.0, 1810.0, 1.918, -1.126, -3.481, 18.367 },
++{ 1810.0, 1820.0, -3.812, 4.629, 0.021, 15.678 },
++{ 1820.0, 1830.0, 3.25, -6.806, -2.157, 16.516 },
++{ 1830.0, 1840.0, -0.096, 2.944, -6.018, 10.804 },
++{ 1840.0, 1850.0, -0.539, 2.658, -0.416, 7.634 },
++{ 1850.0, 1855.0, -0.883, 0.261, 1.642, 9.338 },
++{ 1855.0, 1860.0, 1.558, -2.389, -0.486, 10.357 },
++{ 1860.0, 1865.0, -2.477, 2.284, -0.591, 9.04 },
++{ 1865.0, 1870.0, 2.72, -5.148, -3.456, 8.255 },
++{ 1870.0, 1875.0, -0.914, 3.011, -5.593, 2.371 },
++{ 1875.0, 1880.0, -0.039, 0.269, -2.314, -1.126 },
++{ 1880.0, 1885.0, 0.563, 0.152, -1.893, -3.21 },
++{ 1885.0, 1890.0, -1.438, 1.842, 0.101, -4.388 },
++{ 1890.0, 1895.0, 1.871, -2.474, -0.531, -3.884 },
++{ 1895.0, 1900.0, -0.232, 3.138, 0.134, -5.017 },
++{ 1900.0, 1905.0, -1.257, 2.443, 5.715, -1.977 },
++{ 1905.0, 1910.0, 0.72, -1.329, 6.828, 4.923 },
++{ 1910.0, 1915.0, -0.825, 0.831, 6.33, 11.142 },
++{ 1915.0, 1920.0, 0.262, -1.643, 5.518, 17.479 },
++{ 1920.0, 1925.0, 0.008, -0.856, 3.02, 21.617 },
++{ 1925.0, 1930.0, 0.127, -0.831, 1.333, 23.789 },
++{ 1930.0, 1935.0, 0.142, -0.449, 0.052, 24.418 },
++{ 1935.0, 1940.0, 0.702, -0.022, -0.419, 24.164 },
++{ 1940.0, 1945.0, -1.106, 2.086, 1.645, 24.426 },
++{ 1945.0, 1950.0, 0.614, -1.232, 2.499, 27.05 },
++{ 1950.0, 1953.0, -0.277, 0.22, 1.127, 28.932 },
++{ 1953.0, 1956.0, 0.631, -0.61, 0.737, 30.002 },
++{ 1956.0, 1959.0, -0.799, 1.282, 1.409, 30.76 },
++{ 1959.0, 1962.0, 0.507, -1.115, 1.577, 32.652 },
++{ 1962.0, 1965.0, 0.199, 0.406, 0.868, 33.621 },
++{ 1965.0, 1968.0, -0.414, 1.002, 2.275, 35.093 },
++{ 1968.0, 1971.0, 0.202, -0.242, 3.035, 37.956 },
++{ 1971.0, 1974.0, -0.229, 0.364, 3.4897025899490037, 40.951 },
++{ 1973.00342371359, 1973.252530288398, 0.0, 0.0, 0.306073621499813, 43.3755822 },
++{ 1973.252530288398, 1973.5016368632062, 0.0, 0.0, 0.27979555308581183, 43.68165582149981 },
++{ 1973.5016368632062, 1973.750743438014, 0.0, 0.0, 0.23922988315693772, 43.96145137458562 },
++{ 1973.750743438014, 1973.9998500128222, 0.0, 0.0, 0.28321379414231984, 44.20068125774256 },
++{ 1973.9998500128222, 1974.2489565876301, 0.0, 0.0, 0.25780620860319914, 44.48389505188488 },
++{ 1974.2489565876301, 1974.4980631624383, 0.0, 0.0, 0.2584093184751737, 44.74170126048808 },
++{ 1974.4980631624383, 1974.7471697372462, 0.0, 0.0, 0.20599074998936118, 45.00011057896325 },
++{ 1974.7471697372462, 1974.9962763120543, 0.0, 0.0, 0.2666912984300822, 45.20610132895261 },
++{ 1974.9962763120543, 1975.2453828868622, 0.0, 0.0, 0.2643132022414889, 45.472792627382695 },
++{ 1975.2453828868622, 1975.4944894616704, 0.0, 0.0, 0.24457555768733386, 45.737105829624184 },
++{ 1975.4944894616704, 1975.7435960364783, 0.0, 0.0, 0.1974583149085518, 45.98168138731152 },
++{ 1975.7435960364783, 1975.9927026112862, 0.0, 0.0, 0.2720640931655538, 46.17913970222007 },
++{ 1975.9927026112862, 1976.2418091860943, 0.0, 0.0, 0.27195485769741623, 46.451203795385624 },
++{ 1976.2418091860943, 1976.4909157609022, 0.0, 0.0, 0.2688600688211764, 46.72315865308304 },
++{ 1976.4909157609022, 1976.7400223357104, 0.0, 0.0, 0.23366829728459493, 46.992018721904216 },
++{ 1976.7400223357104, 1976.9891289105183, 0.0, 0.0, 0.28430404279178845, 47.22568701918881 },
++{ 1976.9891289105183, 1977.2382354853264, 0.0, 0.0, 0.25777418412820907, 47.5099910619806 },
++{ 1977.2382354853264, 1977.4873420601343, 0.0, 0.0, 0.2606284281705058, 47.76776524610881 },
++{ 1977.4873420601343, 1977.7364486349425, 0.0, 0.0, 0.20485504340971517, 48.028393674279314 },
++{ 1977.7364486349425, 1977.9855552097504, 0.0, 0.0, 0.28455786766404856, 48.23324871768903 },
++{ 1977.9855552097504, 1978.2346617845585, 0.0, 0.0, 0.3041696277381547, 48.51780658535308 },
++{ 1978.2346617845585, 1978.4837683593664, 0.0, 0.0, 0.27028208543988086, 48.82197621309123 },
++{ 1978.4837683593664, 1978.7328749341743, 0.0, 0.0, 0.19988492698159632, 49.092258298531114 },
++{ 1978.7328749341743, 1978.9819815089825, 0.0, 0.0, 0.2749528554675962, 49.29214322551271 },
++{ 1978.9819815089825, 1979.2310880837904, 0.0, 0.0, 0.2701984547186598, 49.567096080980306 },
++{ 1979.2310880837904, 1979.4801946585985, 0.0, 0.0, 0.2536971868457769, 49.837294535698966 },
++{ 1979.4801946585985, 1979.7293012334064, 0.0, 0.0, 0.1905391522782267, 50.09099172254474 },
++{ 1979.7293012334064, 1979.9784078082146, 0.0, 0.0, 0.23776423668855529, 50.28153087482297 },
++{ 1979.9784078082146, 1980.2275143830225, 0.0, 0.0, 0.22719883670013274, 50.519295111511525 },
++{ 1980.2275143830225, 1980.4766209578306, 0.0, 0.0, 0.21776712039029889, 50.74649394821166 },
++{ 1980.4766209578306, 1980.7257275326385, 0.0, 0.0, 0.16617892495364117, 50.96426106860196 },
++{ 1980.7257275326385, 1980.9748341074467, 0.0, 0.0, 0.22813575676206455, 51.1304399935556 },
++{ 1980.9748341074467, 1981.2239406822546, 0.0, 0.0, 0.2207161532788291, 51.35857575031766 },
++{ 1981.2239406822546, 1981.4730472570627, 0.0, 0.0, 0.21936820501185395, 51.57929190359649 },
++{ 1981.4730472570627, 1981.7221538318706, 0.0, 0.0, 0.1401411653250051, 51.798660108608345 },
++{ 1981.7221538318706, 1981.9712604066785, 0.0, 0.0, 0.20743557475933017, 51.93880127393335 },
++{ 1981.9712604066785, 1982.2203669814867, 0.0, 0.0, 0.19618357019815136, 52.14623684869268 },
++{ 1982.2203669814867, 1982.4694735562946, 0.0, 0.0, 0.21585500860081197, 52.34242041889083 },
++{ 1982.4694735562946, 1982.7185801311027, 0.0, 0.0, 0.15411007908814867, 52.558275427491644 },
++{ 1982.7185801311027, 1982.9676867059106, 0.0, 0.0, 0.2140282555456281, 52.71238550657979 },
++{ 1982.9676867059106, 1983.2167932807188, 0.0, 0.0, 0.26007889038640286, 52.92641376212542 },
++{ 1983.2167932807188, 1983.4658998555267, 0.0, 0.0, 0.23131734285798444, 53.186492652511824 },
++{ 1983.4658998555267, 1983.7150064303348, 0.0, 0.0, 0.14453136898698915, 53.41780999536981 },
++{ 1983.7150064303348, 1983.9641130051427, 0.0, 0.0, 0.1993710400726556, 53.5623413643568 },
++{ 1983.9641130051427, 1984.2132195799509, 0.0, 0.0, 0.15830668742424336, 53.76171240442945 },
++{ 1984.2132195799509, 1984.4623261547588, 0.0, 0.0, 0.1531942657805061, 53.920019091853696 },
++{ 1984.4623261547588, 1984.7114327295667, 0.0, 0.0, 0.09459133567568756, 54.0732133576342 },
++{ 1984.7114327295667, 1984.9605393043748, 0.0, 0.0, 0.153997881871895, 54.16780469330989 },
++{ 1984.9605393043748, 1985.2096458791827, 0.0, 0.0, 0.14250773145586493, 54.321802575181785 },
++{ 1985.2096458791827, 1985.4587524539909, 0.0, 0.0, 0.15506265502886407, 54.46431030663765 },
++{ 1985.4587524539909, 1985.7078590287988, 0.0, 0.0, 0.0756315865828725, 54.619372961666514 },
++{ 1985.7078590287988, 1985.956965603607, 0.0, 0.0, 0.15649110955119738, 54.695004548249386 },
++{ 1985.956965603607, 1986.2060721784148, 0.0, 0.0, 0.12788925645537574, 54.851495657800584 },
++{ 1986.2060721784148, 1986.455178753223, 0.0, 0.0, 0.12043821343618788, 54.97938491425596 },
++{ 1986.455178753223, 1986.704285328031, 0.0, 0.0, 0.0680544252750721, 55.09982312769215 },
++{ 1986.704285328031, 1986.953391902839, 0.0, 0.0, 0.13382693818930846, 55.16787755296722 },
++{ 1986.953391902839, 1987.202498477647, 0.0, 0.0, 0.13141201505950306, 55.30170449115653 },
++{ 1987.202498477647, 1987.4516050524549, 0.0, 0.0, 0.1350088439478796, 55.43311650621603 },
++{ 1987.4516050524549, 1987.700711627263, 0.0, 0.0, 0.07486912157790471, 55.56812535016391 },
++{ 1987.700711627263, 1987.949818202071, 0.0, 0.0, 0.14597023773728068, 55.642994471741815 },
++{ 1987.949818202071, 1988.198924776879, 0.0, 0.0, 0.14782354073827975, 55.788964709479096 },
++{ 1988.198924776879, 1988.448031351687, 0.0, 0.0, 0.14823026306962106, 55.936788250217376 },
++{ 1988.448031351687, 1988.697137926495, 0.0, 0.0, 0.053386724782377826, 56.085018513287 },
++{ 1988.697137926495, 1988.946244501303, 0.0, 0.0, 0.13621986054823054, 56.138405238069375 },
++{ 1988.946244501303, 1989.1953510761111, 0.0, 0.0, 0.12588563410253784, 56.274625098617605 },
++{ 1989.1953510761111, 1989.444457650919, 0.0, 0.0, 0.14910158993436085, 56.40051073272014 },
++{ 1989.444457650919, 1989.6935642257272, 0.0, 0.0, 0.09330066370064571, 56.549612322654504 },
++{ 1989.6935642257272, 1989.942670800535, 0.0, 0.0, 0.17664283096099354, 56.64291298635515 },
++{ 1989.942670800535, 1990.191777375343, 0.0, 0.0, 0.1788703769430171, 56.81955581731614 },
++{ 1990.191777375343, 1990.4408839501511, 0.0, 0.0, 0.19054977007210994, 56.99842619425916 },
++{ 1990.4408839501511, 1990.689990524959, 0.0, 0.0, 0.13620797100345072, 57.18897596433127 },
++{ 1990.689990524959, 1990.9390970997672, 0.0, 0.0, 0.19717805544004108, 57.32518393533472 },
++{ 1990.9390970997672, 1991.188203674575, 0.0, 0.0, 0.19654047206545755, 57.52236199077476 },
++{ 1991.188203674575, 1991.4373102493832, 0.0, 0.0, 0.20597713351475733, 57.71890246284022 },
++{ 1991.4373102493832, 1991.6864168241912, 0.0, 0.0, 0.1340246187349905, 57.92487959635498 },
++{ 1991.6864168241912, 1991.9355233989993, 0.0, 0.0, 0.19724784512740712, 58.05890421508997 },
++{ 1991.9355233989993, 1992.1846299738072, 0.0, 0.0, 0.2185759167594412, 58.256152060217374 },
++{ 1992.1846299738072, 1992.4337365486153, 0.0, 0.0, 0.22973498465540843, 58.474727976976816 },
++{ 1992.4337365486153, 1992.6828431234233, 0.0, 0.0, 0.14521186775868244, 58.704462961632224 },
++{ 1992.6828431234233, 1992.9319496982312, 0.0, 0.0, 0.20969171896783223, 58.849674829390906 },
++{ 1992.9319496982312, 1993.1810562730393, 0.0, 0.0, 0.23291441744377295, 59.05936654835874 },
++{ 1993.1810562730393, 1993.4301628478472, 0.0, 0.0, 0.24414217497835722, 59.29228096580251 },
++{ 1993.4301628478472, 1993.6792694226554, 0.0, 0.0, 0.16628561695780064, 59.53642314078087 },
++{ 1993.6792694226554, 1993.9283759974633, 0.0, 0.0, 0.21828360213300613, 59.70270875773867 },
++{ 1993.9283759974633, 1994.1774825722714, 0.0, 0.0, 0.21814735946958308, 59.920992359871676 },
++{ 1994.1774825722714, 1994.4265891470793, 0.0, 0.0, 0.2228397065734029, 60.13913971934126 },
++{ 1994.4265891470793, 1994.6756957218875, 0.0, 0.0, 0.13523304128001, 60.36197942591466 },
++{ 1994.6756957218875, 1994.9248022966954, 0.0, 0.0, 0.21769618012814362, 60.49721246719467 },
++{ 1994.9248022966954, 1995.1739088715035, 0.0, 0.0, 0.23811648203786007, 60.714908647322815 },
++{ 1995.1739088715035, 1995.4230154463114, 0.0, 0.0, 0.2419419485942811, 60.953025129360675 },
++{ 1995.4230154463114, 1995.6721220211195, 0.0, 0.0, 0.14821672474452896, 61.194967077954956 },
++{ 1995.6721220211195, 1995.9212285959275, 0.0, 0.0, 0.2162717394725462, 61.343183802699485 },
++{ 1995.9212285959275, 1996.1703351707354, 0.0, 0.0, 0.18959236557417114, 61.55945554217203 },
++{ 1996.1703351707354, 1996.4194417455435, 0.0, 0.0, 0.20347468458978568, 61.7490479077462 },
++{ 1996.4194417455435, 1996.6685483203514, 0.0, 0.0, 0.11994914000219126, 61.95252259233599 },
++{ 1996.6685483203514, 1996.9176548951596, 0.0, 0.0, 0.16686964805722937, 62.07247173233818 },
++{ 1996.9176548951596, 1997.1667614699675, 0.0, 0.0, 0.16354857021360658, 62.23934138039541 },
++{ 1997.1667614699675, 1997.4158680447756, 0.0, 0.0, 0.21227489686384615, 62.402889950609016 },
++{ 1997.4158680447756, 1997.6649746195835, 0.0, 0.0, 0.12263047599840604, 62.61516484747286 },
++{ 1997.6649746195835, 1997.9140811943917, 0.0, 0.0, 0.17623329115637887, 62.73779532347127 },
++{ 1997.9140811943917, 1998.1631877691996, 0.0, 0.0, 0.16826520390701205, 62.91402861462765 },
++{ 1998.1631877691996, 1998.4122943440077, 0.0, 0.0, 0.1771042347647125, 63.08229381853466 },
++{ 1998.4122943440077, 1998.6614009188156, 0.0, 0.0, 0.05239202351376804, 63.25939805329937 },
++{ 1998.6614009188156, 1998.9105074936235, 0.0, 0.0, 0.11952647277340134, 63.31179007681314 },
++{ 1998.9105074936235, 1999.1596140684317, 0.0, 0.0, 0.10020040170604005, 63.43131654958654 },
++{ 1999.1596140684317, 1999.4087206432396, 0.0, 0.0, 0.1119881742200306, 63.53151695129258 },
++{ 1999.4087206432396, 1999.6578272180477, 0.0, 0.0, 0.04611592851633617, 63.64350512551261 },
++{ 1999.6578272180477, 1999.9069337928556, 0.0, 0.0, 0.09992294762279386, 63.68962105402895 },
++{ 1999.9069337928556, 2000.1560403676638, 0.0, 0.0, 0.08942021785658483, 63.78954400165174 },
++{ 2000.1560403676638, 2000.4051469424717, 0.0, 0.0, 0.08692380688058421, 63.878964219508326 },
++{ 2000.4051469424717, 2000.6542535172798, 0.0, 0.0, 0.024127674941567534, 63.96588802638891 },
++{ 2000.6542535172798, 2000.9033600920877, 0.0, 0.0, 0.07458001458202546, 63.99001570133048 },
++{ 2000.9033600920877, 2001.1524666668959, 0.0, 0.0, 0.05858483378233359, 64.0645957159125 },
++{ 2001.1524666668959, 2001.4015732417038, 0.0, 0.0, 0.08392562358848465, 64.12318054969484 },
++{ 2001.4015732417038, 2001.6506798165117, 0.0, 0.0, 0.0051174214654139405, 64.20710617328332 },
++{ 2001.6506798165117, 2001.8997863913198, 0.0, 0.0, 0.05903126589645069, 64.21222359474874 },
++{ 2001.8997863913198, 2002.1488929661277, 0.0, 0.0, 0.06803356996917387, 64.27125486064519 },
++{ 2002.1488929661277, 2002.3979995409359, 0.0, 0.0, 0.07485513395630505, 64.33928843061436 },
++{ 2002.3979995409359, 2002.6471061157438, 0.0, 0.0, -0.005485507951590307, 64.41414356457067 },
++{ 2002.6471061157438, 2002.896212690552, 0.0, 0.0, 0.036320454005945635, 64.40865805661907 },
++{ 2002.896212690552, 2003.1453192653598, 0.0, 0.0, 0.058578826926705574, 64.44497851062502 },
++{ 2003.1453192653598, 2003.394425840168, 0.0, 0.0, 0.05405860181660671, 64.50355733755173 },
++{ 2003.394425840168, 2003.6435324149759, 0.0, 0.0, -0.023213035716366903, 64.55761593936833 },
++{ 2003.6435324149759, 2003.892638989784, 0.0, 0.0, 0.02947426782955631, 64.53440290365197 },
++{ 2003.892638989784, 2004.141745564592, 0.0, 0.0, 0.03287666279777568, 64.56387717148152 },
++{ 2004.141745564592, 2004.3908521393998, 0.0, 0.0, 0.055605304808210576, 64.5967538342793 },
++{ 2004.3908521393998, 2004.639958714208, 0.0, 0.0, -0.015493368653650919, 64.65235913908751 },
++{ 2004.639958714208, 2004.889065289016, 0.0, 0.0, 0.030786067733700406, 64.63686577043386 },
++{ 2004.889065289016, 2005.138171863824, 0.0, 0.0, 0.052128930219964786, 64.66765183816756 },
++{ 2005.138171863824, 2005.387278438632, 0.0, 0.0, 0.07856358822913023, 64.71978076838752 },
++{ 2005.387278438632, 2005.63638501344, 0.0, 0.0, -0.012501367439838873, 64.79834435661665 },
++{ 2005.63638501344, 2005.885491588248, 0.0, 0.0, 0.03721552562009833, 64.78584298917681 },
++{ 2005.885491588248, 2006.1345981630561, 0.0, 0.0, 0.05300687082988986, 64.82305851479691 },
++{ 2006.1345981630561, 2006.383704737864, 0.0, 0.0, 0.09436170556809031, 64.8760653856268 },
++{ 2006.383704737864, 2006.6328113126722, 0.0, 0.0, 0.038135164239690766, 64.97042709119489 },
++{ 2006.6328113126722, 2006.88191788748, 0.0, 0.0, 0.09097492750366598, 65.00856225543458 },
++{ 2006.88191788748, 2007.1310244622882, 0.0, 0.0, 0.10498917663797158, 65.09953718293825 },
++{ 2007.1310244622882, 2007.3801310370961, 0.0, 0.0, 0.11166098005999459, 65.20452635957622 },
++{ 2007.3801310370961, 2007.629237611904, 0.0, 0.0, 0.03180594925684943, 65.31618733963622 },
++{ 2007.629237611904, 2007.8783441867122, 0.0, 0.0, 0.06280697371779809, 65.34799328889306 },
++{ 2007.8783441867122, 2008.12745076152, 0.0, 0.0, 0.09270766974582045, 65.41080026261086 },
++{ 2008.12745076152, 2008.3765573363282, 0.0, 0.0, 0.09854160177457061, 65.50350793235668 },
++{ 2008.3765573363282, 2008.6256639111361, 0.0, 0.0, 0.039110750111333914, 65.60204953413125 },
++{ 2008.6256639111361, 2008.8747704859443, 0.0, 0.0, 0.08477136889342773, 65.64116028424259 },
++{ 2008.8747704859443, 2009.1238770607522, 0.0, 0.0, 0.08885382165701117, 65.72593165313602 },
++{ 2009.1238770607522, 2009.3729836355603, 0.0, 0.0, 0.10008954091226485, 65.81478547479303 },
++{ 2009.3729836355603, 2009.6220902103682, 0.0, 0.0, 0.041451443412455546, 65.91487501570529 },
++{ 2009.6220902103682, 2009.8711967851764, 0.0, 0.0, 0.07191441529222686, 65.95632645911775 },
++{ 2009.8711967851764, 2010.1203033599843, 0.0, 0.0, 0.08201896276472098, 66.02824087440997 },
++{ 2010.1203033599843, 2010.3694099347922, 0.0, 0.0, 0.10934245678481602, 66.1102598371747 },
++{ 2010.3694099347922, 2010.6185165096003, 0.0, 0.0, 0.014820253542595196, 66.21960229395951 },
++{ 2010.6185165096003, 2010.8676230844083, 0.0, 0.0, 0.05480311631801271, 66.2344225475021 },
++{ 2010.8676230844083, 2011.1167296592164, 0.0, 0.0, 0.058549826070262156, 66.28922566382012 },
++{ 2011.1167296592164, 2011.3658362340243, 0.0, 0.0, 0.0977973782868986, 66.34777548989038 },
++{ 2011.3658362340243, 2011.6149428088324, 0.0, 0.0, 0.03199142692227497, 66.44557286817728 },
++{ 2011.6149428088324, 2011.8640493836403, 0.0, 0.0, 0.07396731374980448, 66.47756429509955 },
++{ 2011.8640493836403, 2012.1131559584485, 0.0, 0.0, 0.09226718470310402, 66.55153160884936 },
++{ 2012.1131559584485, 2012.3622625332564, 0.0, 0.0, 0.09849519005884133, 66.64379879355246 },
++{ 2012.3622625332564, 2012.6113691080645, 0.0, 0.0, 0.03491712551469561, 66.7422939836113 },
++{ 2012.6113691080645, 2012.8604756828724, 0.0, 0.0, 0.07294796216369548, 66.777211109126 },
++{ 2012.8604756828724, 2013.1095822576804, 0.0, 0.0, 0.10393428572835717, 66.8501590712897 },
++{ 2013.1095822576804, 2013.3586888324885, 0.0, 0.0, 0.1332007400228008, 66.95409335701805 },
++{ 2013.3586888324885, 2013.6077954072964, 0.0, 0.0, 0.04779169081683676, 67.08729409704085 },
++{ 2013.6077954072964, 2013.8569019821045, 0.0, 0.0, 0.08502550581505375, 67.13508578785769 },
++{ 2013.8569019821045, 2014.1060085569125, 0.0, 0.0, 0.10154012654096789, 67.22011129367274 },
++{ 2014.1060085569125, 2014.3551151317206, 0.0, 0.0, 0.1223248045217673, 67.32165142021371 },
++{ 2014.3551151317206, 2014.6042217065285, 0.0, 0.0, 0.05695645842949659, 67.44397622473548 },
++{ 2014.6042217065285, 2014.8533282813366, 0.0, 0.0, 0.08150196455932246, 67.50093268316498 },
++{ 2014.8533282813366, 2015.1024348561446, 0.0, 0.0, 0.10162060858648658, 67.5824346477243 },
++{ 2015.1024348561446, 2015.3515414309527, 0.0, 0.0, 0.12704538432450363, 67.68405525631078 },
++{ 2015.3515414309527, 2015.6006480057606, 0.0, 0.0, 0.07926500976013529, 67.81110064063529 },
++{ 2015.6006480057606, 2015.8497545805685, 0.0, 0.0, 0.12498724372109393, 67.89036565039542 },
++{ 2015.8497545805685, 2016.0988611553767, 0.0, 0.0, 0.14939389517678592, 68.01535289411652 },
++{ 2016.0988611553767, 2016.3479677301846, 0.0, 0.0, 0.16738180399383396, 68.1647467892933 },
++{ 2016.3479677301846, 2016.5970743049927, 0.0, 0.0, 0.08053746233127868, 68.33212859328714 },
++{ 2016.5970743049927, 2016.8461808798006, 0.0, 0.0, 0.10095574760033799, 68.41266605561842 },
++{ 2016.8461808798006, 2017.0952874546088, 0.0, 0.0, 0.12129781915282933, 68.51362180321875 },
++{ 2017.0952874546088, 2017.3443940294167, 0.0, 0.0, 0.13541956511430442, 68.63491962237158 },
++{ 2017.3443940294167, 2017.5935006042248, 0.0, 0.0, 0.06760457716278268, 68.77033918748589 },
++{ 2017.5935006042248, 2017.8426071790327, 0.0, 0.0, 0.06791312259923643, 68.83794376464867 },
++{ 2017.8426071790327, 2018.0917137538408, 0.0, 0.0, 0.0854815592574738, 68.90585688724791 },
++{ 2018.0917137538408, 2018.3408203286488, 0.0, 0.0, 0.09469817062702646, 68.99133844650538 },
++{ 2018.3408203286488, 2018.5899269034567, 0.0, 0.0, 0.0291523350703784, 69.08603661713241 },
++{ 2018.5899269034567, 2018.8390334782648, 0.0, 0.0, 0.05222644637751728, 69.11518895220279 },
++{ 2018.8390334782648, 2019.0881400530727, 0.0, 0.0, 0.07845282857019242, 69.1674153985803 },
++{ 2019.0881400530727, 2019.3372466278809, 0.0, 0.0, 0.09014976414000841, 69.2458682271505 },
++{ 2019.3372466278809, 2019.5863532026888, 0.0, 0.0, 0.007799698203214689, 69.3360179912905 },
++{ 2019.5863532026888, 2019.835459777497, 0.0, 0.0, -0.0006248926280534306, 69.34381768949372 },
++{ 2019.835459777497, 2020.0845663523048, 0.0, 0.0, 0.032190347119509966, 69.34319279686567 },
++{ 2020.0845663523048, 2020.333672927113, 0.0, 0.0, 0.05180654006220209, 69.37538314398518 },
++{ 2020.333672927113, 2020.5827795019209, 0.0, 0.0, -0.03545101783615223, 69.42718968404738 },
++{ 2020.5827795019209, 2020.831886076729, 0.0, 0.0, -0.03258572562636175, 69.39173866621122 },
++{ 2020.831886076729, 2021.080992651537, 0.0, 0.0, -0.008454403398474142, 69.35915294058486 },
++{ 2021.080992651537, 2021.3300992263448, 0.0, 0.0, 0.016551239650539173, 69.35069853718639 },
++{ 2021.3300992263448, 2021.579205801153, 0.0, 0.0, -0.039496881824973684, 69.36724977683693 },
++{ 2021.579205801153, 2021.8283123759609, 0.0, 0.0, -0.04014797153244842, 69.32775289501195 },
++{ 2021.8283123759609, 2022.077418950769, 0.0, 0.0, 0.005080839849341601, 69.2876049234795 },
++{ 2022.077418950769, 2022.326525525577, 0.0, 0.0, -0.011108372687047563, 69.29268576332885 },
++{ 2022.326525525577, 2022.575632100385, 0.0, 0.0, -0.058633623034296534, 69.2815773906418 },
++{ 2022.575632100385, 2022.824738675193, 0.0, 0.0, -0.02861589161436484, 69.2229437676075 },
++{ 2022.824738675193, 2023.073845250001, 0.0, 0.0, 0.005644058086900827, 69.19432787599314 },
++{ 2023.073845250001, 2023.322951824809, 0.0, 0.0, 0.017627190855549202, 69.19997193408004 },
++{ 2023.322951824809, 2023.5720583996172, 0.0, 0.0, -0.016393878805473605, 69.21759912493559 },
++{ 2023.5720583996172, 2023.821164974425, 0.0, 0.0, -0.028585214295816286, 69.20120524613012 },
++{ 2023.821164974425, 2024.0702715492332, 0.0, 0.0, 0.004638478111957056, 69.1726200318343 },
++{ 2024.0702715492332, 2024.3193781240411, 0.0, 0.0, 0.025799589125014677, 69.17725850994626 },
++{ 2024.3193781240411, 2024.568484698849, 0.0, 0.0, -0.040373270014740115, 69.20305809907127 },
++{ 2024.568484698849, 2024.8175912736572, 0.0, 0.0, -0.03452054216977274, 69.16268482905653 },
++{ 2024.8175912736572, 2025.066697848465, 0.0, 0.0, 0.0102878727533664, 69.12816428688676 },
++{ 2025.066697848465, 2025.3158044232732, 0.0, 0.0, 0.014006089969740287, 69.13845215964012 },
++{ 2025.3158044232732, 2025.5649109980811, 0.0, 0.0, -0.029531290285262912, 69.15245824960986 },
++{ 2025.5649109980811, 2025.8140175728893, 0.0, 0.0, -0.03245691126140571, 69.1229269593246 },
++{ 2025.8140175728893, 2026.0631241476972, 0.0, 0.0, 0.021685924588354055, 69.0904700480632 },
++{ 2026.0631241476972, 2026.3122307225053, 0.0, 0.0, 0.034979530179469975, 69.11215597265155 },
++{ 2026.3122307225053, 2026.5613372973132, 0.0, 0.0, -0.03476989595748137, 69.14713550283102 },
++{ 2026.5613372973132, 2026.8104438721214, 0.0, 0.0, -0.018340641829993842, 69.11236560687354 },
++{ 2026.8104438721214, 2027.0595504469293, 0.0, 0.0, -0.0037200650435380567, 69.09402496504354 },
++{ 2027.0595504469293, 2800.0, -518.6745181312681, 3235.4181902051223, -16.30272697385411, 69.0903049 },
++{ 2800.0, 2900.0, 0.0, 32.5, 633.75, 2769.53125 },
+diff --git a/src/util/earthorientation.cpp b/src/util/earthorientation.cpp
+new file mode 100644
+index 000000000..d46403558
+--- /dev/null
++++ b/src/util/earthorientation.cpp
+@@ -0,0 +1,237 @@
++/*****************************************************************************************
++ *                                                                                       *
++ * OpenSpace                                                                             *
++ *                                                                                       *
++ * Copyright (c) 2014-2026                                                               *
++ *                                                                                       *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy of this  *
++ * software and associated documentation files (the "Software"), to deal in the Software *
++ * without restriction, including without limitation the rights to use, copy, modify,    *
++ * merge, publish, distribute, sublicense, and/or sell copies of the Software, and to    *
++ * permit persons to whom the Software is furnished to do so, subject to the following   *
++ * conditions:                                                                           *
++ *                                                                                       *
++ * The above copyright notice and this permission notice shall be included in all copies *
++ * or substantial portions of the Software.                                              *
++ *                                                                                       *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,   *
++ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A         *
++ * PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT    *
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF  *
++ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE  *
++ * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                                         *
++ ****************************************************************************************/
++
++#include <openspace/util/earthorientation.h>
++
++#include <erfa.h>
++#include "SpiceUsr.h"
++#include "SpiceZpr.h"
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <cstdlib>
++#include <iterator>
++#include <string_view>
++
++namespace {
++    struct DeltaTRow {
++        double from;
++        double to;
++        double a3;
++        double a2;
++        double a1;
++        double a0;
++    };
++
++    constexpr DeltaTRow DeltaTTable[] = {
++#include "deltattable.inl"
++    };
++
++    constexpr double SecondsPerDay = 86400.0;
++    constexpr double J2000 = 2451545.0;
++
++    // What SPICE's UTC takes for TT - UTC before 1972 (9 s of TAI - UTC and 32.184 s), and
++    // after its last leap second. SPICE's periodic TDB term (1.7 ms) cancels in what follows
++    constexpr double SpiceDeltaTBefore1972 = 41.184;
++    constexpr double SpiceDeltaTToday = 69.184;
++
++    std::atomic<double> _offset = 0.0;
++    std::atomic<int> _revision = 0;
++
++    struct Joins {
++        double clockEaseStart;  // 1961-12-01: SPICE's clock and universal time begin to ease
++        double clockStart;      // 1962-01-01: from here on, dates are SPICE's UTC
++        double itrfStart;       // 1962-01-22: the first keyframe with ITRF93 in Earth's
++                                // transforms.asset
++        double itrfEnd;         // 2099-08-24: the end of ITRF93, and of SPICE's UTC
++        double easeEnd;         // one year later, Delta T is the model's
++    };
++
++    const Joins& joins() {
++        // The leap second kernel is loaded by the SpiceManager's constructor
++        static const Joins J = []() {
++            Joins j = {};
++            str2et_c("1961-12-01T00:00:00", &j.clockEaseStart);
++            str2et_c("1962-01-01T00:00:00", &j.clockStart);
++            str2et_c("1962-01-22T00:00:00", &j.itrfStart);
++            str2et_c("2099-08-24T00:00:00", &j.itrfEnd);
++            j.easeEnd = j.itrfEnd + 365.25 * SecondsPerDay;
++            return j;
++        }();
++        return J;
++    }
++
++    // 1 before December 1961, falling to 0 at its end
++    double easeBefore(double et) {
++        const Joins& j = joins();
++        return std::clamp((j.clockStart - et) / (j.clockStart - j.clockEaseStart), 0.0, 1.0);
++    }
++
++    // 0 until 2099-08-24, rising to 1 in a year
++    double easeAfter(double et) {
++        const Joins& j = joins();
++        return std::clamp((et - j.itrfEnd) / (j.easeEnd - j.itrfEnd), 0.0, 1.0);
++    }
++
++    // Universal time (as SPICE clock) = et - clockCorrection(et)
++    double clockCorrection(double et) {
++        using namespace openspace::earthorientation;
++        const Joins& j = joins();
++        if (et < j.clockStart) {
++            return (modelDeltaT(et) - SpiceDeltaTBefore1972 + _offset) * easeBefore(et);
++        }
++        else if (et >= j.itrfEnd) {
++            return deltaT(et) - SpiceDeltaTToday;
++        }
++        else {
++            return 0.0;
++        }
++    }
++
++    glm::dmat3 toGlm(const double (&m)[3][3]) {
++        glm::dmat3 res;
++        for (int row = 0; row < 3; row++) {
++            for (int column = 0; column < 3; column++) {
++                res[column][row] = m[row][column];
++            }
++        }
++        return res;
++    }
++} // namespace
++
++namespace openspace::earthorientation {
++
++bool isEnabled() {
++    static const bool Enabled = []() {
++        const char* v = std::getenv("OSMAC_HISTORICAL_TIME");
++        return !v || std::string_view(v) != "0";
++    }();
++    return Enabled;
++}
++
++void setDeltaTOffset(double seconds) {
++    _offset = std::clamp(seconds, -MaxOffset, MaxOffset);
++    _revision++;
++}
++
++double deltaTOffset() {
++    return _offset;
++}
++
++int revision() {
++    return _revision;
++}
++
++double modelDeltaT(double et) {
++    const double year = (J2000 - 1721045.0 + et / SecondsPerDay) / 365.25;
++    // The first and the last row are the long-term parabola and continue without an end
++    const auto it = std::upper_bound(
++        std::begin(DeltaTTable),
++        std::end(DeltaTTable),
++        year,
++        [](double y, const DeltaTRow& row) { return y < row.from; }
++    );
++    const DeltaTRow& r = it == std::begin(DeltaTTable) ? *it : *std::prev(it);
++    const double t = (year - r.from) / (r.to - r.from);
++    return ((r.a3 * t + r.a2) * t + r.a1) * t + r.a0;
++}
++
++double deltaT(double et) {
++    if (et < joins().itrfEnd) {
++        return modelDeltaT(et) + _offset * easeBefore(et);
++    }
++    else {
++        const double full = modelDeltaT(et) + _offset;
++        return SpiceDeltaTToday + (full - SpiceDeltaTToday) * easeAfter(et);
++    }
++}
++
++bool isInItrfRange(double et) {
++    return et >= joins().itrfStart && et < joins().itrfEnd;
++}
++
++glm::dmat3 j2000ToEarth(double et) {
++    // ERFA's ready-made matrices (eraC2t06a) and its apparent sidereal time (eraGst06a)
++    // take the origin from a series that fails in deep time: 0.2 degrees at 3114 BCE
++    const double tt = et / SecondsPerDay;
++    const double ut1 = tt - deltaT(et) / SecondsPerDay;
++
++    double dpsi = 0.0;
++    double deps = 0.0;
++    eraNut06a(J2000, tt, &dpsi, &deps);
++    const double epsa = eraObl06(J2000, tt);
++    double nutation[3][3];
++    eraNumat(epsa, dpsi, deps, nutation);
++
++    double precession[3][3]; // With the frame bias
++    eraLtpb(2000.0 + tt / 365.25, precession);
++
++    double r[3][3];
++    eraRxr(nutation, precession, r);
++    eraRz(eraGmst06(J2000, ut1, J2000, tt) + dpsi * std::cos(epsa), r);
++
++    return toGlm(r);
++}
++
++glm::dmat3 j2000ToEquatorOfDate(double et) {
++    double r[3][3];
++    eraLtpb(2000.0 + et / SecondsPerDay / 365.25, r);
++    return toGlm(r);
++}
++
++glm::dmat3 j2000ToEclipticOfDate(double et) {
++    double r[3][3];
++    eraLtecm(2000.0 + et / SecondsPerDay / 365.25, r);
++    return toGlm(r);
++}
++
++double spiceClockFromEt(double et) {
++    if (!isEnabled()) {
++        return et;
++    }
++    const double c = clockCorrection(et);
++    return c == 0.0 ? et : et - c;
++}
++
++double etFromSpiceClock(double clock) {
++    const Joins& j = joins();
++    if (!isEnabled() || (clock >= j.clockStart && clock < j.itrfEnd)) {
++        return clock;
++    }
++    // Both corrections are 0 at their join and grow away from it, by less than 0.1 seconds
++    // per second, so this converges and stays on its own side of the join
++    double et = clock;
++    for (int i = 0; i < 50; i++) {
++        const double next = clock + clockCorrection(et);
++        const double change = std::abs(next - et);
++        et = next;
++        if (change < 1e-6) {
++            break;
++        }
++    }
++    return et;
++}
++
++} // namespace openspace::earthorientation
+diff --git a/src/util/spicemanager.cpp b/src/util/spicemanager.cpp
+index e6e846749..19982c1e7 100644
+--- a/src/util/spicemanager.cpp
++++ b/src/util/spicemanager.cpp
+@@ -29,10 +29,12 @@
+ #include <openspace/logging/logmanager.h>
+ #include <openspace/misc/profiling.h>
+ #include <openspace/scripting/lualibrary.h>
++#include <openspace/util/earthorientation.h>
+ #include <algorithm>
+ #include <cstring>
+ #include <iterator>
+ #include <fstream>
++#include <regex>
+ #include <string_view>
+ #include <utility>
+ 
+@@ -63,6 +65,86 @@ namespace {
+             default:                                      throw MissingCaseException();
+         }
+     }
++
++    // Whether a date string or a format names a dynamical time (TDB or TDT), which is not
++    // universal time and must not be shifted by Delta T
++    bool isDynamicalTime(std::string_view text) {
++        return text.find("TDB") != std::string_view::npos ||
++               text.find("TDT") != std::string_view::npos;
++    }
++
++    // SPICE doesn't read some of the date strings that OpenSpace itself writes, and reads
++    // the years 0 to 99 of an ISO string as 1969 to 2068. This returns a string for the
++    // same date that SPICE reads correctly
++    std::string readableDate(std::string text) {
++        // "2026 DEC 18T12:00:00.000", the default format of dateFromEphemerisTime
++        static const std::regex MonthT = std::regex("([A-Za-z]{3,} +\\d{1,2})T(?=\\d)");
++        text = std::regex_replace(text, MonthT, "$1 ");
++
++        // "0050-06-24T12:00:00" and "0050 JUN 24 12:00:00"
++        static const std::regex EarlyYear = std::regex(
++            "\\s*00(\\d\\d)(?:-(\\d{1,2})-(\\d{1,2})| +([A-Za-z]{3,}) +(\\d{1,2}))"
++            "(?:[T ]\\s*(.*?))?Z?\\s*"
++        );
++        std::smatch m;
++        if (std::regex_match(text, m, EarlyYear)) {
++            const int year = std::stoi(m[1].str());
++            const std::string month = m[2].matched ? m[2].str() : m[4].str();
++            const std::string day = m[3].matched ? m[3].str() : m[5].str();
++            // The ISO year 0000 is 1 B.C.
++            return std::format(
++                "{} {} {} {} {}",
++                year == 0 ? 1 : year, year == 0 ? "B.C." : "A.D.", month, day, m[6].str()
++            );
++        }
++
++        static const std::regex ShortYear = std::regex("\\s*\\d{1,2}-\\d{1,2}-\\d{1,2}.*");
++        if (std::regex_match(text, ShortYear)) {
++            LWARNING(std::format(
++                "The date '{}' has a year of two digits, which is taken to be between 1969 "
++                "and 2068. Write the years before 100 as '0050-06-24' or '50 A.D. JUN 24'",
++                text
++            ));
++        }
++        return text;
++    }
++
++    // The rotation from J2000 to the Earth as the scene shows it
++    glm::dmat3 j2000ToSceneEarth(double et) {
++        const bool inItrf = earthorientation::isInItrfRange(et);
++        if (!inItrf && earthorientation::isEnabled()) {
++            return earthorientation::j2000ToEarth(et);
++        }
++        glm::dmat3 res = glm::dmat3(1.0);
++        double (*m)[3] = reinterpret_cast<double(*)[3]>(glm::value_ptr(res));
++        pxform_c("J2000", inItrf ? "ITRF93" : "IAU_EARTH", et, m);
++        if (failed_c()) {
++            // The ITRF93 kernels are not loaded
++            reset_c();
++            return earthorientation::j2000ToEarth(et);
++        }
++        return glm::transpose(res);
++    }
++
++    // The frames that SPICE doesn't know, and that are answered here. They work for
++    // rotations and as the reference frame of positions
++    bool isPortFrame(std::string_view frame) {
++        return frame == earthorientation::FrameName ||
++               frame == earthorientation::EquatorOfDateName ||
++               frame == earthorientation::EclipticOfDateName;
++    }
++
++    glm::dmat3 j2000ToPortFrame(std::string_view frame, double et) {
++        if (frame == earthorientation::EquatorOfDateName) {
++            return earthorientation::j2000ToEquatorOfDate(et);
++        }
++        else if (frame == earthorientation::EclipticOfDateName) {
++            return earthorientation::j2000ToEclipticOfDate(et);
++        }
++        else {
++            return j2000ToSceneEarth(et);
++        }
++    }
+ } // namespace
+ 
+ namespace openspace {
+@@ -544,6 +626,10 @@ int SpiceManager::frameId(const std::string& frame) const {
+ bool SpiceManager::hasFrameId(const std::string& frame) const {
+     assert_msg(!frame.empty(), "Empty frame");
+ 
++    if (isPortFrame(frame)) {
++        return true;
++    }
++
+     SpiceInt id = 0;
+     namfrm_c(frame.c_str(), &id);
+     return id != 0;
+@@ -571,51 +657,91 @@ double SpiceManager::ephemerisTimeFromDate(const std::string& timeString) const
+ }
+ 
+ double SpiceManager::ephemerisTimeFromDate(const char* timeString) const {
++    const std::optional<double> et = readDate(timeString);
++    if (!et.has_value() && _useExceptions) {
++        throw SpiceException(std::format("Error converting date '{}'", timeString));
++    }
++    return et.value_or(0.0);
++}
++
++std::optional<double> SpiceManager::readDate(const std::string& timeString) const {
++    const bool historical = earthorientation::isEnabled();
++    const std::string text = historical ? readableDate(timeString) : timeString;
++
+     double et = 0.0;
+-    str2et_c(timeString, &et);
++    str2et_c(text.c_str(), &et);
+     if (failed_c()) {
+-        throwSpiceError(std::format("Error converting date '{}'", timeString));
++        LWARNING(std::format(
++            "The date '{}' could not be read. These forms can: '2026-12-21T12:00:00', "
++            "'2026 DEC 21 12:00:00', '50 A.D. JUN 24 12:00:00', "
++            "'3114 B.C. AUG 11 12:00:00', and 'JD 584283.0'", timeString
++        ));
++        reset_c();
++        return std::nullopt;
++    }
++    if (historical && !isDynamicalTime(text)) {
++        et = earthorientation::etFromSpiceClock(et);
+     }
+     return et;
+ }
+ 
+-std::string SpiceManager::dateFromEphemerisTime(double ephemerisTime, const char* format)
++void SpiceManager::formatDate(double ephemerisTime, const char* format, char* outBuf,
++                              int bufferSize, bool isBcFirst) const
+ {
+-    constexpr int BufferSize = 128;
+-    std::array<char, BufferSize> Buffer;
+-    std::memset(Buffer.data(), char(0), BufferSize);
++    const bool historical = earthorientation::isEnabled();
++    const double clock = (historical && !isDynamicalTime(format)) ?
++        earthorientation::spiceClockFromEt(ephemerisTime) :
++        ephemerisTime;
+ 
+-    timout_c(ephemerisTime, format, BufferSize, Buffer.data());
++    timout_c(clock, format, bufferSize, outBuf);
+     if (failed_c()) {
+         throwSpiceError(std::format(
+             "Error converting ephemeris time '{}' to date with format '{}'",
+             ephemerisTime, format
+         ));
+     }
+-    if (Buffer[0] == '*') {
++
++    const bool startsWithYear = std::string_view(format).starts_with("YYYY");
++    // SPICE pads the years before 1000 with spaces, and prints 1 B.C. as the year 0
++    const bool isYearZero =
++        historical && startsWithYear && std::string_view(outBuf).starts_with("   0");
++
++    if (outBuf[0] == '*' || isYearZero) {
+         // The conversion failed and we need to use et2utc
+         constexpr int SecondsPrecision = 3;
+-        et2utc_c(ephemerisTime, "C", SecondsPrecision, BufferSize, Buffer.data());
++        std::array<char, 64> buffer = {};
++        et2utc_c(clock, "C", SecondsPrecision, 64, buffer.data());
++        std::string date = buffer.data();
++        // We want to move the B.C. part to the beginning of the string so that we can
++        // identify B.C. years by inspecting the first character of `outBuf`
++        const size_t bcPos = date.find("B.C. ");
++        if (isBcFirst && bcPos != std::string::npos) {
++            date = std::format("B.C. {}{}", date.substr(0, bcPos), date.substr(bcPos + 5));
++        }
++        const size_t length = std::min<size_t>(date.size(), bufferSize - 1);
++        std::memcpy(outBuf, date.data(), length);
++        outBuf[length] = '\0';
+     }
++    else if (historical && startsWithYear) {
++        // "0692-12-21" is a date that can be read again. readableDate does the same for
++        // the years before 100
++        for (int i = 0; i < 3 && outBuf[i] == ' '; i++) {
++            outBuf[i] = '0';
++        }
++    }
++}
+ 
+-    return std::string(Buffer.data());
++std::string SpiceManager::dateFromEphemerisTime(double ephemerisTime, const char* format)
++{
++    std::array<char, 128> buffer = {};
++    formatDate(ephemerisTime, format, buffer.data(), 128, false);
++    return std::string(buffer.data());
+ }
+ 
+ void SpiceManager::dateFromEphemerisTime(double ephemerisTime, char* outBuf,
+                                          int bufferSize, const std::string& format) const
+ {
+-    timout_c(ephemerisTime, format.c_str(), bufferSize, outBuf);
+-    if (failed_c()) {
+-        throwSpiceError(std::format(
+-            "Error converting ephemeris time '{}' to date with format '{}'",
+-            ephemerisTime, format
+-        ));
+-    }
+-    if (outBuf[0] == '*') {
+-        // The conversion failed and we need to use et2utc
+-        constexpr int SecondsPrecision = 3;
+-        et2utc_c(ephemerisTime, "C", SecondsPrecision, bufferSize, outBuf);
+-    }
++    formatDate(ephemerisTime, format.c_str(), outBuf, bufferSize, false);
+ }
+ 
+ glm::dvec3 SpiceManager::targetPosition(const std::string& target,
+@@ -628,6 +754,18 @@ glm::dvec3 SpiceManager::targetPosition(const std::string& target,
+     assert_msg(!observer.empty(), "Observer is not empty");
+     assert_msg(!referenceFrame.empty(), "Reference frame is not empty");
+ 
++    if (isPortFrame(referenceFrame)) {
++        const glm::dvec3 j2000 = targetPosition(
++            target,
++            observer,
++            "J2000",
++            aberrationCorrection,
++            ephemerisTime,
++            lightTime
++        );
++        return j2000ToPortFrame(referenceFrame, ephemerisTime) * j2000;
++    }
++
+     const bool targetHasCoverage = hasSpkCoverage(target, ephemerisTime);
+     const bool observerHasCoverage = hasSpkCoverage(observer, ephemerisTime);
+     if (!targetHasCoverage && !observerHasCoverage) {
+@@ -710,6 +848,10 @@ glm::dmat3 SpiceManager::frameTransformationMatrix(const std::string& from,
+     assert_msg(!from.empty(), "From must not be empty");
+     assert_msg(!to.empty(), "To must not be empty");
+ 
++    if (isPortFrame(from) || isPortFrame(to)) {
++        return portFrameTransform(from, to, ephemerisTime);
++    }
++
+     // Get rotation matrix from frame A - frame B
+     glm::dmat3 transform = glm::dmat3(1.0);
+     pxform_c(
+@@ -878,6 +1020,24 @@ SpiceManager::TransformMatrix SpiceManager::stateTransformMatrix(
+     return m;
+ }
+ 
++glm::dmat3 SpiceManager::portFrameTransform(const std::string& from,
++                                            const std::string& to,
++                                            double ephemerisTime) const
++{
++    if (from == to) {
++        return glm::dmat3(1.0);
++    }
++    else if (isPortFrame(from)) {
++        const glm::dmat3 j2000ToFrame = to == "J2000" ?
++            glm::dmat3(1.0) :
++            positionTransformMatrix("J2000", to, ephemerisTime);
++        return j2000ToFrame * glm::transpose(j2000ToPortFrame(from, ephemerisTime));
++    }
++    else {
++        return glm::transpose(portFrameTransform(to, from, ephemerisTime));
++    }
++}
++
+ glm::dmat3 SpiceManager::positionTransformMatrix(const std::string& sourceFrame,
+                                                  const std::string& destinationFrame,
+                                                  double ephemerisTime) const
+@@ -885,6 +1045,10 @@ glm::dmat3 SpiceManager::positionTransformMatrix(const std::string& sourceFrame,
+     assert_msg(!sourceFrame.empty(), "sourceFrame must not be empty");
+     assert_msg(!destinationFrame.empty(), "destinationFrame must not be empty");
+ 
++    if (isPortFrame(sourceFrame) || isPortFrame(destinationFrame)) {
++        return portFrameTransform(sourceFrame, destinationFrame, ephemerisTime);
++    }
++
+     glm::dmat3 result = glm::dmat3(1.0);
+     pxform_c(
+         sourceFrame.c_str(),
+diff --git a/src/util/time.cpp b/src/util/time.cpp
+index 30752b35e..7aa009eda 100644
+--- a/src/util/time.cpp
++++ b/src/util/time.cpp
+@@ -31,6 +31,7 @@
+ #include <openspace/misc/profiling.h>
+ #include <openspace/misc/stringhelper.h>
+ #include <openspace/scripting/lualibrary.h>
++#include <openspace/util/earthorientation.h>
+ #include <openspace/util/memorymanager.h>
+ #include <openspace/util/spicemanager.h>
+ #include <openspace/util/timeconversion.h>
+@@ -126,14 +127,22 @@ std::string_view Time::ISO8601() const {
+     ZoneScoped;
+ 
+     constexpr const char Format[] = "YYYY-MM-DDTHR:MN:SC.###";
+-    constexpr int S = sizeof(Format);
++    // The date is rounded where the clock is universal time, as Delta T makes the moments of
++    // whole seconds fractional. "B.C. 3114 AUG 11 12:00:00.000" is longer than the format
++    constexpr const char FormatUniversal[] = "YYYY-MM-DDTHR:MN:SC.### ::RND";
++    constexpr int S = 40;
+     char* b = reinterpret_cast<char*>(
+         global::memoryManager->TemporaryMemory.allocate(S)
+     );
+     std::memset(b, 0, S);
+ 
+-    SpiceManager::ref().dateFromEphemerisTime(_time, b, S, Format);
+-    return std::string_view(b, S - 1);
++    if (earthorientation::spiceClockFromEt(_time) == _time) {
++        SpiceManager::ref().dateFromEphemerisTime(_time, b, S, Format);
++    }
++    else {
++        SpiceManager::ref().dateFromEphemerisTime(_time, b, S, FormatUniversal);
++    }
++    return std::string_view(b);
+ }
+ 
+ void Time::ISO8601(char* buffer) const {
+@@ -222,6 +231,10 @@ LuaLibrary Time::luaLibrary() {
+             codegen::lua::CurrentApplicationTime,
+             codegen::lua::AdvancedTime,
+             codegen::lua::ConvertTime,
++            codegen::lua::DeltaT,
++            codegen::lua::Jd,
++            codegen::lua::LongCount,
++            codegen::lua::FromLongCount,
+             codegen::lua::Duration,
+             codegen::lua::SecondsPerDay,
+             codegen::lua::SecondsPerYear
+diff --git a/src/util/time_lua.inl b/src/util/time_lua.inl
+index 075b70d86..d723c208b 100644
+--- a/src/util/time_lua.inl
++++ b/src/util/time_lua.inl
+@@ -27,10 +27,15 @@
+ #include <openspace/engine/windowdelegate.h>
+ #include <openspace/format.h>
+ #include <openspace/interaction/sessionrecordinghandler.h>
++#include <openspace/util/earthorientation.h>
++#include <openspace/util/spicemanager.h>
+ #include <openspace/util/time.h>
+ #include <openspace/util/timeconstants.h>
+ #include <openspace/util/timemanager.h>
++#include <cmath>
+ #include <optional>
++#include <regex>
++#include <string>
+ #include <utility>
+ #include <variant>
+ #include <vector>
+@@ -39,6 +44,23 @@ using namespace openspace;
+ 
+ namespace {
+ 
++// The Julian Day number of the Maya Long Count's beginning: the Goodman-Martinez-Thompson
++// correlation
++constexpr int DefaultCorrelation = 584283;
++
++// The moment in an optional Lua argument, or the current simulation time
++double secondsFrom(const std::optional<std::variant<std::string, double>>& time) {
++    if (!time.has_value()) {
++        return global::timeManager->time().j2000Seconds();
++    }
++    else if (std::holds_alternative<std::string>(*time)) {
++        return Time::convertTime(std::get<std::string>(*time));
++    }
++    else {
++        return std::get<double>(*time);
++    }
++}
++
+ /**
+  * Set the amount of simulation time that happens in one second of real time.
+  *
+@@ -247,7 +269,13 @@ namespace {
+ [[codegen::luawrap]] void setTime(std::variant<double, std::string> time) {
+     double t;
+     if (std::holds_alternative<std::string>(time)) {
+-        t = Time::convertTime(std::get<std::string>(time));
++        // A date that can't be read is logged as a warning and leaves the time as it is
++        const std::optional<double> date =
++            SpiceManager::ref().readDate(std::get<std::string>(time));
++        if (!date.has_value()) {
++            return;
++        }
++        t = *date;
+     }
+     else {
+         t = std::get<double>(time);
+@@ -273,10 +301,19 @@ namespace {
+ [[codegen::luawrap]] void interpolateTime(std::variant<std::string, double> time,
+                                           std::optional<double> interpolationDuration)
+ {
+-    double targetTime =
+-        std::holds_alternative<std::string>(time) ?
+-        Time::convertTime(std::get<std::string>(time)) :
+-        std::get<double>(time);
++    double targetTime = 0.0;
++    if (std::holds_alternative<std::string>(time)) {
++        // A date that can't be read is logged as a warning and leaves the time as it is
++        const std::optional<double> date =
++            SpiceManager::ref().readDate(std::get<std::string>(time));
++        if (!date.has_value()) {
++            return;
++        }
++        targetTime = *date;
++    }
++    else {
++        targetTime = std::get<double>(time);
++    }
+ 
+ 
+     double interp = interpolationDuration.value_or(
+@@ -443,6 +480,104 @@ namespace {
+     }
+ }
+ 
++/**
++ * Returns Delta T, the difference in seconds between the uniform time of the ephemerides
++ * and universal time, as the Earth and the clock use it. It grows to 20 hours at 3114 B.C.
++ * and is uncertain there by a large part of an hour (see the TimeManager's `DeltaTOffset`).
++ *
++ * \param time The moment, as a date string or a number of seconds past the J2000 epoch.
++ *        The current simulation time if it is not specified
++ * \return Delta T in seconds
++ */
++[[codegen::luawrap]] double deltaT(std::optional<std::variant<std::string, double>> time)
++{
++    return earthorientation::deltaT(secondsFrom(time));
++}
++
++/**
++ * Returns the moment of a Julian Day in universal time, for example for
++ * `openspace.time.setTime(openspace.time.jd(584283))`. A whole Julian Day is noon.
++ *
++ * \param julianDay The Julian Day, for example 2451545.0 for noon of 1 January 2000
++ * \return The moment in seconds past the J2000 epoch
++ */
++[[codegen::luawrap]] double jd(double julianDay) {
++    return Time::convertTime(std::format("JD {:.9f}", julianDay));
++}
++
++/**
++ * Returns the Maya Long Count of the day at the given moment, as "9.12.19.14.12". The day
++ * is the universal time's, from midnight to midnight. The count starts at 0.0.0.0.0 on 11
++ * August 3114 B.C. (proleptic Gregorian), the day that the Maya wrote as 13.0.0.0.0. Days
++ * before it count down from 13.0.0.0.0, the end of the era before.
++ *
++ * \param time The moment, as a date string or a number of seconds past the J2000 epoch.
++ *        The current simulation time if it is not specified
++ * \param correlation The Julian Day number of 0.0.0.0.0. The default is 584283. Many
++ *        published dates use 584285, for which the same Long Count is two days later
++ * \return The Long Count
++ */
++[[codegen::luawrap]] std::string longCount(
++                                    std::optional<std::variant<std::string, double>> time,
++                                                           std::optional<int> correlation)
++{
++    const double et = secondsFrom(time);
++    const std::string jd = SpiceManager::ref().dateFromEphemerisTime(et, "JULIAND.#########");
++    int64_t days = static_cast<int64_t>(std::floor(std::stod(jd) + 0.5));
++    days -= correlation.value_or(DefaultCorrelation);
++    if (days < 0) {
++        days += 13 * 144000;
++    }
++    if (days < 0) {
++        throw RuntimeError("The Long Count is only defined for dates after 8239 B.C.");
++    }
++    return std::format(
++        "{}.{}.{}.{}.{}",
++        days / 144000, days / 7200 % 20, days / 360 % 20, days / 20 % 18, days % 20
++    );
++}
++
++/**
++ * Returns the moment of a Maya Long Count: noon, universal time, of its day. For example,
++ * `openspace.time.setTime(openspace.time.fromLongCount("9.12.19.14.12"))` goes to 8 January
++ * 692. "0.0.0.0.0" is the beginning of the era, 11 August 3114 B.C., which the Maya wrote as
++ * 13.0.0.0.0; "13.0.0.0.0" is its end, 21 December 2012. All dates are in the proleptic
++ * Gregorian calendar.
++ *
++ * \param longCount The Long Count: five numbers, separated by periods
++ * \param correlation The Julian Day number of 0.0.0.0.0. The default is 584283. Many
++ *        published dates use 584285, which is two days later
++ * \return The moment in seconds past the J2000 epoch
++ */
++[[codegen::luawrap]] double fromLongCount(std::string longCount,
++                                          std::optional<int> correlation)
++{
++    static const std::regex Pattern = std::regex(
++        "\\s*(\\d{1,3})\\.(\\d{1,2})\\.(\\d{1,2})\\.(\\d{1,2})\\.(\\d{1,2})\\s*"
++    );
++    std::smatch m;
++    if (!std::regex_match(longCount, m, Pattern)) {
++        throw RuntimeError(std::format(
++            "'{}' is not a Long Count such as '9.12.19.14.12'", longCount
++        ));
++    }
++    const int baktun = std::stoi(m[1].str());
++    const int katun = std::stoi(m[2].str());
++    const int tun = std::stoi(m[3].str());
++    const int winal = std::stoi(m[4].str());
++    const int kin = std::stoi(m[5].str());
++    if (katun > 19 || tun > 19 || winal > 17 || kin > 19) {
++        throw RuntimeError(std::format(
++            "'{}' is not a Long Count: the second, third, and fifth numbers go to 19, and "
++            "the fourth to 17", longCount
++        ));
++    }
++    const int days = ((((baktun * 20) + katun) * 20 + tun) * 18 + winal) * 20 + kin;
++    return Time::convertTime(std::format(
++        "JD {}.0", correlation.value_or(DefaultCorrelation) + days
++    ));
++}
++
+ /**
+  * Returns the number of seconds between the provided start time and end time.
+  *
+diff --git a/src/util/timemanager.cpp b/src/util/timemanager.cpp
+index 911ae4614..26ed02420 100644
+--- a/src/util/timemanager.cpp
++++ b/src/util/timemanager.cpp
+@@ -38,6 +38,7 @@
+ #include <openspace/misc/profiling.h>
+ #include <openspace/scene/profile.h>
+ #include <openspace/scripting/scriptscheduler.h>
++#include <openspace/util/earthorientation.h>
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -87,6 +88,22 @@ namespace {
+         }
+     };
+ 
++    constexpr DoublePropertyInfo DeltaTOffsetInfo = {
++        .identifier = "DeltaTOffset",
++        .name = "Delta T offset",
++        .description = "Seconds added to Delta T, the difference between the uniform time "
++            "of the planets' motion and universal time. Delta T is uncertain for early "
++            "dates: by about a minute at 600 A.D. and by a large part of an hour at 3114 "
++            "B.C. This value turns the Earth and shifts the clock together, for dates "
++            "before 1962 and after 2099. Dates between the two do not change.",
++        .defaults = {
++            .value = 0.0,
++            .minMax = { -earthorientation::MaxOffset, earthorientation::MaxOffset },
++            .stepSize = 1.0
++        },
++        .visibility = Visibility::AdvancedUser
++    };
++
+     constexpr FloatPropertyInfo DefaultUnpauseInterpolationDurationInfo = {
+         .identifier = "DefaultUnpauseInterpolationDuration",
+         .name = "Default unpause interpolation duration",
+@@ -124,11 +141,17 @@ TimeManager::TimeManager()
+     , _defaultDeltaTimeInterpolationDuration(DefaultDeltaTimeInterpolationDurationInfo)
+     , _defaultPauseInterpolationDuration(DefaultPauseInterpolationDurationInfo)
+     , _defaultUnpauseInterpolationDuration(DefaultUnpauseInterpolationDurationInfo)
++    , _deltaTOffset(DeltaTOffsetInfo)
+ {
+     addProperty(_defaultTimeInterpolationDuration);
+     addProperty(_defaultDeltaTimeInterpolationDuration);
+     addProperty(_defaultPauseInterpolationDuration);
+     addProperty(_defaultUnpauseInterpolationDuration);
++
++    _deltaTOffset.onChange([this]() {
++        earthorientation::setDeltaTOffset(_deltaTOffset);
++    });
++    addProperty(_deltaTOffset);
+ }
+ 
+ void TimeManager::interpolateTime(double targetTime, double durationSeconds) {
+diff --git a/vcpkg.json b/vcpkg.json
+index 4316e5348..17052b760 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -29,6 +29,7 @@
+       "name": "date",
+       "default-features": false
+     },
++    "erfa",
+     {
+       "name": "freetype",
+       "default-features": false
+-- 
+2.54.0 (Apple Git-157)
+

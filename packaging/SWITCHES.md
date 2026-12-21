@@ -29,6 +29,12 @@ The line quads assume:
 
 Every window configuration shipped in the app meets both (the list and each one's size and field of view are in `README.md`). A dome with another field of view, or a non-square master, would draw lines at the wrong width. Making these two settings comes before the 30 ft dome (the port's stage P13).
 
+## Dates outside 1962 to 2099
+
+| Switch | Default | Meaning |
+|---|---|---|
+| `OSMAC_HISTORICAL_TIME` | on (`1`) | Before 1962 and after 24 August 2099, the Earth turns with its long-term precession and Delta T, and the clock shows universal time. `0` gives OpenSpace's own Earth (`IAU_EARTH`) and clock (a uniform time) for those dates. From 1962 to 2099 the switch changes nothing. |
+
 ## Offline renders (frame output)
 
 Set by the port's render script, not by hand.

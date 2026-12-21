@@ -70,6 +70,40 @@ OpenSpace 0.7 uses a newer SGCT, whose window configurations differ in two place
 
 `tools/p7/sgct-config-server.py` in the port's source repository makes both changes: `python3 sgct-config-server.py <file.json>`. The configurations inside the app are already converted.
 
+## Dates before 1962 and after 2099
+
+OpenSpace shows the sky of any date from 3114 BCE to 5000 CE: the Earth turns, tilts and wobbles as it did then, and the planets are where they were.
+
+**The clock.** From 1962 to August 2099 the clock is as before. Outside those years it shows **universal time**, the time of a sundial at Greenwich, which is what history books and almanacs give. Before this version it showed a uniform time that drifts from universal time by about an hour in 692 and more than 20 hours in 3114 BCE. **So a profile, recording or script made with an earlier version and an old date now shows a slightly different moment.** Check its sky before a show.
+
+**Typing an old date.** In the controls' Time panel, type the year with a minus sign for BCE: **−3114 is 3114 BCE**, as the clock shows it. There is no year 0: the year before 1 is −1. (Astronomers and ISO count differently, and call 3114 BCE −3113.) In Lua, write `openspace.time.setTime("3114 B.C. AUG 11 12:00:00")` or `openspace.time.setTime(openspace.time.jd(584283))`. A date written `-3113-08-11` is refused with a warning, so that it can't be read a year off. All dates are in the Gregorian calendar, carried back before 1582; history books use the Julian calendar there, which differs by 3 days in 690 and 26 days in 3114 BCE.
+
+**The planet files, for dates before 1550 or after 2650.** OpenSpace's standard planet files cover 1550 to 2650. Outside them the planets are drawn in the wrong places, **with no warning.** NASA's DE441 files cover 13,200 BCE to 17,191 CE. They are 3.3 GB, from OpenSpace's own server. To get them, with OpenSpace running and connected to the internet, open the console (the key below Esc) and type:
+
+    openspace.asset.add("spice/extended")
+
+The download takes a few minutes, and then the planets move to their places. The files are kept, so this downloads only once, but the line must be typed again at each start. To have them every time, add the asset `spice/extended` to a profile of your own in the launcher.
+
+**How far to trust the hour.** The Earth's spin has slowed irregularly, and nobody knows exactly by how much before the telescope. OpenSpace uses the model that astronomers' software uses (ΔT, from Skyfield). One standard error of the hour is about 2 minutes in 692, about 10 minutes in 1000 BCE and 2 to 3 hours in 3114 BCE. **Where the Sun, Moon and planets rise and set, and their places among the stars, are safe at any date.** The hour at which the sky looks a given way, and which part of the Earth saw an old eclipse, carry that uncertainty. The property `TimeManager.DeltaTOffset` (seconds, 0 by default) adds an offset of your own outside 1962 to 2099, for trying another value.
+
+**New in the Night Sky panel:** the celestial equator, the ecliptic and the ecliptic band **of date** (Coordinate Systems), which follow the Earth's slow wobble. The year-2000 lines are still there; in 3114 BCE they are 27° from the sky of that date.
+
+**The Maya Long Count.** `openspace.time.longCount()` gives the Long Count of the date shown, and `openspace.time.fromLongCount("9.12.18.5.16")` goes to one. Both use the correlation 584283 unless given another as a second argument; many published dates use 584285, two days later.
+
+**Satellites** are switched off when the date is more than a year from the date of their data, since their places are then guesses. They come back when you return.
+
+## Gaussian splats (experimental)
+
+This version can show **Gaussian splats**, 3D captures of real places made from photographs (with Scaniverse, Polycam, Luma, Postshot and others), at their place on the Earth. The module is KCollins's (OpenSpace pull request 4402), with fixes for this port.
+
+- **What loads:** a binary (little-endian) `.ply` with the standard 3D Gaussian splat properties, as most splat tools export. Text `.ply` files, point clouds without those properties and other formats are refused, with a message in the log.
+- **A template:** the app's example asset, `examples/renderable/renderablegaussiansplat/gaussian_splat`, shows the parts to copy: an anchor at a latitude, longitude and height, and the splat with its `.ply` and a turn. Copy it into your own assets folder and change those. Its own capture (a garden table from a public research set, put outside the American Museum of Natural History) keeps large background splats around the table, so it looks poor close in, and worse in a dome: copy it, don't show it.
+- **Only the base colour** is used. Shading that changes with the view is left out, and the light is the light of the day of the capture.
+- **Size:** about 500,000 splats is the most we recommend for a dome, on a Mac like the Mac mini (M5 Pro). On a smaller Mac, start with fewer; the release notes say how one splat ran on a MacBook Air (M2).
+- **A splat is slow to draw from far away.** Held still at 600 m, 1.5 km and 6 km from a splat of about 500,000, on a Mac mini (M5 Pro) with a 2048 × 2048 dome master, frames took 44, 54 and 67 ms (23, 19 and 15 frames a second); close in, a flight stays under 27 ms. **Turn a splat off before flying away from it** (its Enabled box in the Scene panel), and on again when you come back. A fix is planned.
+- Two splats that overlap blend wrongly.
+- **A guide** to making and placing your own splats is coming in the next version.
+
 ## Add-ons from OpenSpace Hub
 
 [OpenSpace Hub](https://hub.openspaceproject.com) has add-ons made by other users. **Assets are scripts, and run with the same access to your Mac as OpenSpace itself.** Use only those from people you trust.
@@ -92,6 +126,8 @@ Everything OpenSpace writes goes to **`~/Library/Application Support/OpenSpace/`
 
 ## Known issues
 
+- **The Time panel's year arrows step in uniform time,** so before 1962 they can land a few seconds off the hour shown (9 seconds in 691). Type the date for an exact time.
+- **Saturn's, Uranus's and Neptune's orbit lines as seen from the Earth** (not shown by default) are missing for early dates. Mars's line, missing outside 1900 to 2100 in earlier versions, is fixed.
 - **OpenSpace Hub doesn't open in a tab of the controls.** Its site doesn't allow it. In **User Panels**, use the button that opens it in the browser.
 
 ## Not included

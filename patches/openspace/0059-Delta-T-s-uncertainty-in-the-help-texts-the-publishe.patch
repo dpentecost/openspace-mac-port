@@ -1,0 +1,41 @@
+From 350e331e775dee75b542f97e2eaf8b23e79c5410 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 16:35:33 -0500
+Subject: [PATCH 59/59] Delta T's uncertainty in the help texts: the published
+ standard errors
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/util/time_lua.inl    | 2 +-
+ src/util/timemanager.cpp | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/util/time_lua.inl b/src/util/time_lua.inl
+index d723c208b..d53ed6616 100644
+--- a/src/util/time_lua.inl
++++ b/src/util/time_lua.inl
+@@ -483,7 +483,7 @@ double secondsFrom(const std::optional<std::variant<std::string, double>>& time)
+ /**
+  * Returns Delta T, the difference in seconds between the uniform time of the ephemerides
+  * and universal time, as the Earth and the clock use it. It grows to 20 hours at 3114 B.C.
+- * and is uncertain there by a large part of an hour (see the TimeManager's `DeltaTOffset`).
++ * and is uncertain there by 2 to 3 hours (see the TimeManager's `DeltaTOffset`).
+  *
+  * \param time The moment, as a date string or a number of seconds past the J2000 epoch.
+  *        The current simulation time if it is not specified
+diff --git a/src/util/timemanager.cpp b/src/util/timemanager.cpp
+index 26ed02420..05936dd1c 100644
+--- a/src/util/timemanager.cpp
++++ b/src/util/timemanager.cpp
+@@ -93,7 +93,7 @@ namespace {
+         .name = "Delta T offset",
+         .description = "Seconds added to Delta T, the difference between the uniform time "
+             "of the planets' motion and universal time. Delta T is uncertain for early "
+-            "dates: by about a minute at 600 A.D. and by a large part of an hour at 3114 "
++            "dates: by about 2 minutes at 600 A.D. and by 2 to 3 hours at 3114 "
+             "B.C. This value turns the Earth and shifts the clock together, for dates "
+             "before 1962 and after 2099. Dates between the two do not change.",
+         .defaults = {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,16 +1,18 @@
 # OpenSpace for macOS (unofficial port): licences and notices
 
 This app is an **unofficial macOS port** of OpenSpace (https://www.openspaceproject.com),
-upstream commit `51491084651bc831bb76040da6168263e56e99c9`, port release `v0.7.1.413` (port commit `2cf52c6`).
+upstream commit `51491084651bc831bb76040da6168263e56e99c9`, port release `v0.8.0.490` (port commit `ccba390`).
 The port's own patches, scripts and packaging are MIT-licensed (`LICENSES/openspace-mac-port/LICENSE`).
 The full texts are in the
 `LICENSES` folder beside this file, one folder per component.
 
 | Component | Version | Licence | Texts |
 |---|---|---|---|
-| The macOS port's own patches, scripts and packaging | `v0.7.1.413` | MIT | `openspace-mac-port/` |
+| The macOS port's own patches, scripts and packaging | `v0.8.0.490` | MIT | `openspace-mac-port/` |
 | OpenSpace | upstream `5149108465` + the port's patches | MIT (and its own third-party notices) | `openspace/` |
 | hn-88's OpenSpace-compat (fp64 emulation) | `5db46ffa4b` | MIT (OpenSpace's licence header in the files it adds) | `openspace/` |
+| KCollins's Gaussian splatting module (OpenSpace PR 4402, not merged upstream; P7g) | PR 4402 + the port's patches 0053–0054 | MIT (OpenSpace's licence header in its files) | `openspace/` |
+| ERFA (the IAU's SOFA routines for the Earth's orientation) | 2.0.1 | BSD-3-Clause | `openspace-vcpkg-ports/erfa.txt` |
 | The libraries built into OpenSpace (vcpkg ports: GDAL, curl, OpenSSL, PROJ, …) | per port | per port | `openspace-vcpkg-ports/` |
 | GLFW | `92dcf4ce74` | zlib | `glfw/` |
 | SGCT | `4355a3f3f7` | BSD-3-Clause | `sgct/` |
@@ -48,7 +50,7 @@ from the original providers. That data keeps its own terms:
   re-sign the app ad hoc so macOS runs it: `codesign --force --deep --sign - OpenSpace.app`.
 - **The exact sources:** the pinned commits (`pins.env`), the vcpkg port versions, and the
   port's own patches and build scripts are at **https://github.com/dpentecost/openspace-mac-port**,
-  in the release tagged **`v0.7.1.413`** (port commit `2cf52c6`), with an archive of the exact
+  in the release tagged **`v0.8.0.490`** (port commit `ccba390`), with an archive of the exact
   sources of the LGPL libraries attached to that release.
   Qt 6.12.0's source is also at https://download.qt.io/archive/qt/6.12/6.12.0/.
 

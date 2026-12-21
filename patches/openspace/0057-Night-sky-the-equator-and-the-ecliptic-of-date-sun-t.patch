@@ -1,0 +1,315 @@
+From 7503f0c16c173234f42d2b3af3ab59c3dc41b053 Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 16:26:08 -0500
+Subject: [PATCH 57/59] Night sky: the equator and the ecliptic of date; sun
+ trails with the scene's Earth
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../actions/nightsky/createsuntrails.asset    |  14 +-
+ data/assets/nightsky/bands_of_date.asset      | 246 ++++++++++++++++++
+ data/assets/nightsky/nightsky.asset           |   1 +
+ 3 files changed, 256 insertions(+), 5 deletions(-)
+ create mode 100644 data/assets/nightsky/bands_of_date.asset
+
+diff --git a/data/assets/actions/nightsky/createsuntrails.asset b/data/assets/actions/nightsky/createsuntrails.asset
+index 5cc7e4c86..e7f5c38aa 100644
+--- a/data/assets/actions/nightsky/createsuntrails.asset
++++ b/data/assets/actions/nightsky/createsuntrails.asset
+@@ -15,12 +15,15 @@ local AddSunTrail = {
+       date = openspace.time.UTC()
+     end
+ 
+-    dateSub = string.sub(date, 1, string.find(date, "T") - 1)
+-    date = dateSub .. "T00:00:00Z"
+-    local datePlus = dateSub .. "T23:59:59Z"
++    -- The day in front of the time of "2026-12-18T12:00:00.000" or, for the years B.C.,
++    -- "B.C. 3114 AUG 11 12:00:00.000"
++    local dateSub = string.match(date, "^(.-)[T ]%d+:%d+") or date
++    local isIso = string.find(dateSub, "^%d+-%d+-%d+$") ~= nil
++    local date = dateSub .. (isIso and "T00:00:00Z" or " 00:00:00")
++    local datePlus = dateSub .. (isIso and "T23:59:59Z" or " 23:59:59")
+ 
+     local SunTrailEarth = {
+-      Identifier = "SunTrailEarth" .. dateSub,
++      Identifier = "SunTrailEarth" .. string.gsub(dateSub, "[%s%.]+", "-"),
+       Parent = "Earth",
+       Renderable = {
+         Type = "RenderableTrailTrajectory",
+@@ -28,7 +31,8 @@ local AddSunTrail = {
+           Type = "SpiceTranslation",
+           Target = "SUN",
+           Observer = "EARTH",
+-          Frame = "IAU_EARTH",
++          -- The Earth as the scene shows it, at any date
++          Frame = "OPENSPACE_EARTH",
+         },
+         EnableFade = false,
+         StartTime = date,
+diff --git a/data/assets/nightsky/bands_of_date.asset b/data/assets/nightsky/bands_of_date.asset
+new file mode 100644
+index 000000000..a9e52e073
+--- /dev/null
++++ b/data/assets/nightsky/bands_of_date.asset
+@@ -0,0 +1,246 @@
++local sunAsset = asset.require("scene/solarsystem/sun/transforms")
++local coreKernels = asset.require("spice/core")
++
++
++
++-- The celestial equator and the ecliptic as they were, or will be, on the date of the scene.
++-- The other two assets, equatorial_band and ecliptic_band, show them for the year 2000. The
++-- frames are the mean equator and the mean ecliptic of date, with the mean equinox on the x
++-- axis, from the long-term precession of Vondrak, Capitaine, and Wallace (2011)
++
++local textures = asset.resource({
++  Name = "Ecliptic Band Textures",
++  Type = "HttpSynchronization",
++  Identifier = "ecliptic_band_textures",
++  Version = 3
++})
++
++local EquatorialLineOfDate = {
++  Identifier = "EquatorialLineOfDate",
++  Parent = sunAsset.SolarSystemBarycenter.Identifier,
++  Transform = {
++    Rotation = {
++      Type = "SpiceRotation",
++      SourceFrame = "OPENSPACE_EQUATOR_OF_DATE",
++      DestinationFrame = coreKernels.Frame.Galactic
++    },
++    Scale = {
++      Type = "StaticScale",
++      Scale = 7.5686E17
++    }
++  },
++  Renderable = {
++    Type = "RenderableRadialGrid",
++    Enabled = asset.enabled,
++    Opacity = 0.8,
++    Color = { 0.8, 0.8, 0.3 },
++    LineWidth = 4.0,
++    GridSegments = { 1, 1 }
++  },
++  Tag = { "nightsky_marking", "equatorial_marking" },
++  GUI = {
++    Name = "Celestial Equator of Date",
++    Description = [[The plane of the Earth's equator on the date of the scene. It moves with
++      the precession of the Earth's axis, by 1 degree in about 72 years at most.]],
++    Path = "/Night Sky/Coordinate Systems/Equatorial"
++  }
++}
++
++local EclipticLineOfDate = {
++  Identifier = "EclipticLineOfDate",
++  Parent = sunAsset.SolarSystemBarycenter.Identifier,
++  Transform = {
++    Rotation = {
++      Type = "SpiceRotation",
++      SourceFrame = "OPENSPACE_ECLIPTIC_OF_DATE",
++      DestinationFrame = coreKernels.Frame.Galactic
++    },
++    Scale = {
++      Type = "StaticScale",
++      Scale = 9.46377307652E17
++    }
++  },
++  Renderable = {
++    Type = "RenderableRadialGrid",
++    Enabled = asset.enabled,
++    Opacity = 0.8,
++    Color = { 0.7, 0.34, 0.34 },
++    LineWidth = 4.0,
++    GridSegments = { 1, 1 }
++  },
++  Tag = { "nightsky_marking", "ecliptic_marking" },
++  GUI = {
++    Name = "Ecliptic of Date",
++    Description = [[The plane of the Earth's orbit on the date of the scene. It tilts by less
++      than 1 degree from today's in 6000 years.]],
++    Path = "/Night Sky/Coordinate Systems/Ecliptic"
++  }
++}
++
++local EclipticBandOfDate = {
++  Identifier = "EclipticBandOfDate",
++  Parent = sunAsset.SolarSystemBarycenter.Identifier,
++  Transform = {
++    Rotation = {
++      Type = "SpiceRotation",
++      SourceFrame = "OPENSPACE_ECLIPTIC_OF_DATE",
++      DestinationFrame = coreKernels.Frame.Galactic
++    }
++  },
++  Renderable = {
++    Type = "RenderableSphereImageLocal",
++    Enabled = asset.enabled,
++    Texture = textures .. "ecliptic.png",
++    Size = 9.46377307652E17,
++    Segments = 50,
++    DisableFadeInOut = true,
++    Orientation = "Inside",
++    Opacity = 0.99,
++    RenderBinMode = "PostDeferredTransparent"
++  },
++  Tag = { "nightsky_marking", "ecliptic_marking" },
++  GUI = {
++    Name = "Ecliptic Band of Date",
++    Description = [[A band with the months along the ecliptic of the date: where the Sun
++      is in each month of the proleptic Gregorian calendar, at the date of the scene.]],
++    Path = "/Night Sky/Coordinate Systems/Ecliptic"
++  }
++}
++
++local ShowEquatorialLineOfDate = {
++  Identifier = "os.nightsky.ShowEquatorialLineOfDate",
++  Name = "Show equatorial line of date",
++  Command = "openspace.fadeIn('Scene.EquatorialLineOfDate.Renderable')",
++  Documentation = "Shows the equatorial line of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local HideEquatorialLineOfDate = {
++  Identifier = "os.nightsky.HideEquatorialLineOfDate",
++  Name = "Hide equatorial line of date",
++  Command = "openspace.fadeOut('Scene.EquatorialLineOfDate.Renderable')",
++  Documentation = "Hides the equatorial line of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local ToggleEquatorialLineOfDate = {
++  Identifier = "os.nightsky.ToggleEquatorialLineOfDate",
++  Name = "Toggle equatorial line of date",
++  Command = "openspace.toggleFade('Scene.EquatorialLineOfDate.Renderable')",
++  Documentation = "Toggles the equatorial line of date",
++  GuiPath = "/Night Sky/Lines and Grids",
++  IsLocal = false
++}
++
++local ShowEclipticLineOfDate = {
++  Identifier = "os.nightsky.ShowEclipticLineOfDate",
++  Name = "Show ecliptic line of date",
++  Command = "openspace.fadeIn('Scene.EclipticLineOfDate.Renderable')",
++  Documentation = "Shows the ecliptic line of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local HideEclipticLineOfDate = {
++  Identifier = "os.nightsky.HideEclipticLineOfDate",
++  Name = "Hide ecliptic line of date",
++  Command = "openspace.fadeOut('Scene.EclipticLineOfDate.Renderable')",
++  Documentation = "Hides the ecliptic line of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local ToggleEclipticLineOfDate = {
++  Identifier = "os.nightsky.ToggleEclipticLineOfDate",
++  Name = "Toggle ecliptic line of date",
++  Command = "openspace.toggleFade('Scene.EclipticLineOfDate.Renderable')",
++  Documentation = "Toggles the ecliptic line of date",
++  GuiPath = "/Night Sky/Lines and Grids",
++  IsLocal = false
++}
++
++local ShowEclipticBandOfDate = {
++  Identifier = "os.nightsky.ShowEclipticBandOfDate",
++  Name = "Show ecliptic band of date",
++  Command = "openspace.fadeIn('Scene.EclipticBandOfDate.Renderable')",
++  Documentation = "Shows the ecliptic band of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local HideEclipticBandOfDate = {
++  Identifier = "os.nightsky.HideEclipticBandOfDate",
++  Name = "Hide ecliptic band of date",
++  Command = "openspace.fadeOut('Scene.EclipticBandOfDate.Renderable')",
++  Documentation = "Hides the ecliptic band of date",
++  GuiPath = "/Night Sky/Lines and Grids/Show and Hide",
++  IsLocal = false
++}
++
++local ToggleEclipticBandOfDate = {
++  Identifier = "os.nightsky.ToggleEclipticBandOfDate",
++  Name = "Toggle ecliptic band of date",
++  Command = "openspace.toggleFade('Scene.EclipticBandOfDate.Renderable')",
++  Documentation = "Toggles the ecliptic band of date",
++  GuiPath = "/Night Sky/Lines and Grids",
++  IsLocal = false
++}
++
++
++asset.onInitialize(function()
++  openspace.addSceneGraphNode(EquatorialLineOfDate)
++  openspace.addSceneGraphNode(EclipticLineOfDate)
++  openspace.addSceneGraphNode(EclipticBandOfDate)
++
++  openspace.action.registerAction(ShowEquatorialLineOfDate)
++  openspace.action.registerAction(HideEquatorialLineOfDate)
++  openspace.action.registerAction(ToggleEquatorialLineOfDate)
++  openspace.action.registerAction(ShowEclipticLineOfDate)
++  openspace.action.registerAction(HideEclipticLineOfDate)
++  openspace.action.registerAction(ToggleEclipticLineOfDate)
++  openspace.action.registerAction(ShowEclipticBandOfDate)
++  openspace.action.registerAction(HideEclipticBandOfDate)
++  openspace.action.registerAction(ToggleEclipticBandOfDate)
++end)
++
++asset.onDeinitialize(function()
++  openspace.action.removeAction(ToggleEclipticBandOfDate)
++  openspace.action.removeAction(HideEclipticBandOfDate)
++  openspace.action.removeAction(ShowEclipticBandOfDate)
++  openspace.action.removeAction(ToggleEclipticLineOfDate)
++  openspace.action.removeAction(HideEclipticLineOfDate)
++  openspace.action.removeAction(ShowEclipticLineOfDate)
++  openspace.action.removeAction(ToggleEquatorialLineOfDate)
++  openspace.action.removeAction(HideEquatorialLineOfDate)
++  openspace.action.removeAction(ShowEquatorialLineOfDate)
++
++  openspace.removeSceneGraphNode(EclipticBandOfDate)
++  openspace.removeSceneGraphNode(EclipticLineOfDate)
++  openspace.removeSceneGraphNode(EquatorialLineOfDate)
++end)
++
++asset.export(EquatorialLineOfDate)
++asset.export(EclipticLineOfDate)
++asset.export(EclipticBandOfDate)
++asset.export("ShowEquatorialLineOfDate", ShowEquatorialLineOfDate.Identifier)
++asset.export("HideEquatorialLineOfDate", HideEquatorialLineOfDate.Identifier)
++asset.export("ToggleEquatorialLineOfDate", ToggleEquatorialLineOfDate.Identifier)
++asset.export("ShowEclipticLineOfDate", ShowEclipticLineOfDate.Identifier)
++asset.export("HideEclipticLineOfDate", HideEclipticLineOfDate.Identifier)
++asset.export("ToggleEclipticLineOfDate", ToggleEclipticLineOfDate.Identifier)
++asset.export("ShowEclipticBandOfDate", ShowEclipticBandOfDate.Identifier)
++asset.export("HideEclipticBandOfDate", HideEclipticBandOfDate.Identifier)
++asset.export("ToggleEclipticBandOfDate", ToggleEclipticBandOfDate.Identifier)
++
++
++
++asset.meta = {
++  Name = "Equator and Ecliptic of Date",
++  Description = [[The celestial equator, the ecliptic, and the ecliptic band on the date of
++    the scene, including actions to toggle, hide and show them.]],
++  Author = "OpenSpace Mac port",
++  URL = "https://openspaceproject.com",
++  License = "MIT license"
++}
+diff --git a/data/assets/nightsky/nightsky.asset b/data/assets/nightsky/nightsky.asset
+index e921c3c1e..1405cf4cc 100644
+--- a/data/assets/nightsky/nightsky.asset
++++ b/data/assets/nightsky/nightsky.asset
+@@ -2,6 +2,7 @@ asset.require("./altaz", false)
+ asset.require("./cardinal_directions", false)
+ asset.require("./ecliptic_band", false)
+ asset.require("./equatorial_band", false)
++asset.require("./bands_of_date", false)
+ asset.require("./galactic_band", false)
+ asset.require("./meridian", false)
+ asset.require("./light_pollution", false)
+-- 
+2.54.0 (Apple Git-157)
+

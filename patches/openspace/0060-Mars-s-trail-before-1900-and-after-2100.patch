@@ -1,0 +1,64 @@
+From 963f1c7134bff38f0f400b9cf8f878c1b6a376bd Mon Sep 17 00:00:00 2001
+From: osmac <osmac@localhost>
+Date: Fri, 18 Dec 2026 19:59:27 -0500
+Subject: [PATCH] Mars's trail before 1900 and after 2100
+
+The trail followed MARS, which mar097 gives from 1900 to 2100 only. Outside of that every point of
+it was the same, and no line was drawn. It follows the barycenter now, like the other outer planets'
+trails.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ data/assets/scene/solarsystem/planets/mars/trail.asset      | 6 ++++--
+ .../assets/scene/solarsystem/planets/mars/trail_earth.asset | 6 ++++--
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/data/assets/scene/solarsystem/planets/mars/trail.asset b/data/assets/scene/solarsystem/planets/mars/trail.asset
+index c44c8a58a..7abb7ca62 100644
+--- a/data/assets/scene/solarsystem/planets/mars/trail.asset
++++ b/data/assets/scene/solarsystem/planets/mars/trail.asset
+@@ -1,6 +1,5 @@
+ local sunAsset = asset.require("scene/solarsystem/sun/transforms")
+ local coreKernels = asset.require("spice/core")
+-local kernels = asset.require("./kernels")
+ 
+ 
+ 
+@@ -11,7 +10,10 @@ local MarsTrail = {
+     Type = "RenderableTrailOrbit",
+     Translation = {
+       Type = "SpiceTranslation",
+-      Target = kernels.ID.Mars,
++      -- osmac (P8): the barycenter, as the other outer planets' trails. The kernel with Mars
++      -- itself (mar097) covers 1900 to 2100 only, and outside of that the trail had no length.
++      -- The two are less than a meter apart
++      Target = coreKernels.ID.MarsBarycenter,
+       Observer = coreKernels.ID.SolarSystemBarycenter
+     },
+     Color = { 0.814, 0.305, 0.220 },
+diff --git a/data/assets/scene/solarsystem/planets/mars/trail_earth.asset b/data/assets/scene/solarsystem/planets/mars/trail_earth.asset
+index ac72073f5..888ca5b93 100644
+--- a/data/assets/scene/solarsystem/planets/mars/trail_earth.asset
++++ b/data/assets/scene/solarsystem/planets/mars/trail_earth.asset
+@@ -1,6 +1,5 @@
+ local earthAsset = asset.require("scene/solarsystem/planets/earth/transforms")
+ local coreKernels = asset.require("spice/core")
+-local kernels = asset.require("./kernels")
+ 
+ 
+ 
+@@ -12,7 +11,10 @@ local MarsTrailEarth = {
+     Enabled = false,
+     Translation = {
+       Type = "SpiceTranslation",
+-      Target = kernels.ID.Mars,
++      -- osmac (P8): the barycenter, as the other outer planets' trails. The kernel with Mars
++      -- itself (mar097) covers 1900 to 2100 only, and outside of that the trail had no length.
++      -- The two are less than a meter apart
++      Target = coreKernels.ID.MarsBarycenter,
+       Observer = coreKernels.ID.Earth
+     },
+     Color = { 0.814, 0.305, 0.220 },
+-- 
+2.54.0 (Apple Git-157)
+
